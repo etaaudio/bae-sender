@@ -1,0 +1,15 @@
+[package]
+name = "bae-ffi"
+version = "0.1.0"
+edition = "2021"
+license = "MPL-2.0"
+description = "eta-bae: BAE's DSP and preset links behind a C interface"
+
+[lib]
+crate-type = ["staticlib", "rlib"]
+
+[profile.release]
+lto = "thin"
+# A panic ends BAE Player; macOS then removes its private tap and apps play unprocessed.
+# Inputs are validated before they reach dsp.rs, so there is no catch_unwind.
+panic = "abort"
