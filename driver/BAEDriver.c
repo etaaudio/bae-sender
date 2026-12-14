@@ -1,19 +1,23 @@
 /* BAE Core Audio plug-in: the "BAE" output device. SPDX-License-Identifier: MPL-2.0
  *
- * One output device with one stereo float stream. Apps play to it; it discards what it
- * receives. BAE Player takes the audio with a process tap of this device, runs BAE's
- * effects and plays the result into ETA (design: docs/designs/eta-bae.md, "The BAE driver").
+ * One output device with one stereo float stream. Apps play to it; it hands what it receives
+ * to baed through shared memory (shared/bae_shm.h), as ETA's plug-in does to etad, and baed runs
+ * BAE's effects and sends the result to the receiver (design: docs/designs/eta-bae.md, revision 6).
+ * No process tap, so no "record system audio" permission.
  * Written from scratch against AudioServerPlugIn.h, following the structure of ETA's own
  * plug-in (ETA/mac/Driver/ETADriver.c, MIT, ETA Audio LLC); no Apple sample or GPL code.
  *
  * Threads: the HAL's property threads take g.mu; the IO thread (GetZeroTimeStamp,
  * DoIOOperation) touches only the clock, which nothing else writes while IO runs.
- * The clock runs at nominal * (1 + ppb / 1e9). BAE Player, as BAE's own ETA sender, sets ppb
- * through the custom property 'bppb' so apps play at the DAC's pace, as ETA's plug-in does for
- * etad; each 16,384-frame lap takes the offset in force when it starts.
- * ponytail: no volume, no controls; 'bppb' is the only channel to BAE Player. */
+ * The clock runs at nominal * (1 + ppb / 1e9). baed sets ppb in the shared memory so apps play at
+ * the DAC's pace; each 16,384-frame lap takes the offset in force when it starts.
+ * ponytail: no volume, no controls. */
+#include "bae_shm.h"
 #include <CoreAudio/AudioServerPlugIn.h>
+#include <dispatch/dispatch.h>
 #include <mach/mach_time.h>
+#include <unistd.h>
+#include <xpc/xpc.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdbool.h>
@@ -23,8 +27,6 @@ enum { kObjPlugIn = kAudioObjectPlugInObject, kObjDevice = 2, kObjStream = 3 };
 #define DEVICE_UID "com.etaaudio.bae.device"
 #define MODEL_UID  "com.etaaudio.bae.model"
 #define PERIOD     16384u   /* frames per zero timestamp */
-#define kPropPPB   'bppb'   /* custom: the clock's rate offset, parts per billion (CFNumber, SInt64) */
-#define PPB_CAP    1000000  /* +/-1000 ppm, far past any real DAC */
 
 static const Float64 kRates[] = { 44100, 48000, 88200, 96000, 176400, 192000 };
 #define NRATES (sizeof kRates / sizeof kRates[0])
@@ -39,7 +41,13 @@ static struct {
     double ticks_per_frame;
     double lap_host;          /* host time the current lap started (fractional ticks: no drift) */
     uint64_t lap_sample;
-    _Atomic int64_t ppb;      /* from BAE Player ('bppb') */
+    _Atomic(bae_shm *) shm;   /* from baed; NULL until attached */
+    /* attaching: the background queue only */
+    dispatch_queue_t q;
+    dispatch_source_t timer;
+    xpc_connection_t conn;
+    bool attached;
+    uint64_t next_attach;
 } g = { .mu = PTHREAD_MUTEX_INITIALIZER, .rate = 48000, .active = true };
 
 static AudioStreamBasicDescription asbd(Float64 rate)
@@ -63,6 +71,79 @@ static void clock_reset(Float64 rate)
     g.lap_host = (double)mach_absolute_time();
     g.lap_sample = 0;
 }
+
+/* ---- baed ---- */
+
+static void shm_publish(bae_shm *s)
+{
+    if (!s) return;
+    pthread_mutex_lock(&g.mu);
+    atomic_store(&s->rate, (uint32_t)g.rate);
+    pthread_mutex_unlock(&g.mu);
+    atomic_store(&s->running, atomic_load(&g.io_clients) > 0);
+}
+
+/* ponytail: a region replaced after baed restarts is never unmapped (1 MiB each time), so the IO
+ * thread can't touch freed memory; unmap after two IO cycles, as ETA's driver does, if it matters. */
+static void attach(bae_shm *s)
+{
+    long page = sysconf(_SC_PAGESIZE);
+    for (size_t o = 0; o < sizeof *s; o += (size_t)page) (void)((volatile uint8_t *)s)[o];   /* no page faults on the IO thread */
+    shm_publish(s);
+    atomic_store(&g.shm, s);
+    g.attached = true;
+}
+
+#ifdef BAE_DRIVER_TEST
+void bae_driver_test_attach(bae_shm *s) { attach(s); }
+#else
+static uint64_t now_ns(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW); }
+
+static void attach_failed(void)
+{
+    g.attached = false;
+    g.next_attach = now_ns() + 1000000000ull;
+}
+
+static void try_attach(void)
+{
+    if (g.conn) { xpc_connection_cancel(g.conn); xpc_release(g.conn); }
+    xpc_connection_t c = xpc_connection_create_mach_service(BAE_XPC_DRIVER, g.q, 0);
+    g.conn = c;
+    xpc_connection_set_event_handler(c, ^(xpc_object_t e) {
+        if (xpc_get_type(e) == XPC_TYPE_ERROR && c == g.conn) attach_failed();   /* baed gone: retry */
+    });
+    xpc_connection_resume(c);
+    xpc_object_t msg = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(msg, "type", "attach");
+    g.next_attach = now_ns() + 1000000000ull;   /* if no reply comes, try again */
+    xpc_connection_send_message_with_reply(c, msg, g.q, ^(xpc_object_t rep) {
+        if (c != g.conn) return;
+        xpc_object_t m = xpc_get_type(rep) == XPC_TYPE_DICTIONARY ? xpc_dictionary_get_value(rep, "shmem") : NULL;
+        void *addr = NULL;
+        size_t size = m && xpc_get_type(m) == XPC_TYPE_SHMEM ? xpc_shmem_map(m, &addr) : 0;
+        bae_shm *s = addr;
+        if (size < sizeof *s || s->magic != BAE_SHM_MAGIC || s->version != BAE_SHM_VERSION) {
+            if (size) munmap(addr, size);
+            attach_failed();   /* not baed, or another version of it */
+            return;
+        }
+        attach(s);
+    });
+    xpc_release(msg);
+}
+
+static void start_attaching(void)
+{
+    g.q = dispatch_queue_create("com.etaaudio.bae.driver", DISPATCH_QUEUE_SERIAL);
+    g.timer = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, g.q);
+    dispatch_source_set_timer(g.timer, dispatch_time(DISPATCH_TIME_NOW, 0), 100 * NSEC_PER_MSEC, 10 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(g.timer, ^{
+        if (!g.attached && now_ns() >= g.next_attach) try_attach();
+    });
+    dispatch_resume(g.timer);
+}
+#endif
 
 /* ---- properties ---- */
 
@@ -127,15 +208,6 @@ static OSStatus prop(AudioObjectID obj, const AudioObjectPropertyAddress *a, UIn
         case kAudioDevicePropertyPreferredChannelsForStereo: ARRAY(UInt32, stereo, 2);
         case kAudioDevicePropertyZeroTimeStampPeriod:  SCALAR(UInt32, PERIOD);
         case kAudioDevicePropertyClockIsStable:        SCALAR(UInt32, 1);
-        case kAudioObjectPropertyCustomPropertyInfoList: {
-            AudioServerPlugInCustomPropertyInfo info[1] = { { kPropPPB, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList,
-                                                              kAudioServerPlugInCustomPropertyDataTypeNone } };
-            ARRAY(AudioServerPlugInCustomPropertyInfo, info, 1);
-        }
-        case kPropPPB: {
-            SInt64 v = atomic_load(&g.ppb);
-            SCALAR(CFPropertyListRef, out ? CFNumberCreate(NULL, kCFNumberSInt64Type, &v) : NULL);   /* the caller releases it */
-        }
         default: return kAudioHardwareUnknownPropertyError;
         }
     }
@@ -176,7 +248,7 @@ static Boolean HasProperty(AudioServerPlugInDriverRef d, AudioObjectID obj, pid_
 static OSStatus IsPropertySettable(AudioServerPlugInDriverRef d, AudioObjectID obj, pid_t pid, const AudioObjectPropertyAddress *a, Boolean *out)
 {
     if (!HasProperty(d, obj, pid, a)) return kAudioHardwareUnknownPropertyError;
-    *out = (obj == kObjDevice && (a->mSelector == kAudioDevicePropertyNominalSampleRate || a->mSelector == kPropPPB)) ||
+    *out = (obj == kObjDevice && a->mSelector == kAudioDevicePropertyNominalSampleRate) ||
            (obj == kObjStream && (a->mSelector == kAudioStreamPropertyIsActive || a->mSelector == kAudioStreamPropertyVirtualFormat ||
                                   a->mSelector == kAudioStreamPropertyPhysicalFormat));
     return 0;
@@ -216,15 +288,6 @@ static OSStatus SetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID obj,
         if (size < sizeof(Float64)) return kAudioHardwareBadPropertySizeError;
         return request_rate(*(const Float64 *)data);
     }
-    if (obj == kObjDevice && a->mSelector == kPropPPB) {
-        if (size < sizeof(CFPropertyListRef)) return kAudioHardwareBadPropertySizeError;
-        CFPropertyListRef v = *(const CFPropertyListRef *)data;
-        SInt64 ppb = 0;
-        if (!v || CFGetTypeID(v) != CFNumberGetTypeID() || !CFNumberGetValue((CFNumberRef)v, kCFNumberSInt64Type, &ppb))
-            return kAudioHardwareIllegalOperationError;
-        atomic_store(&g.ppb, ppb > PPB_CAP ? PPB_CAP : ppb < -PPB_CAP ? -PPB_CAP : ppb);
-        return 0;
-    }
     if (obj == kObjStream && (a->mSelector == kAudioStreamPropertyVirtualFormat || a->mSelector == kAudioStreamPropertyPhysicalFormat)) {
         if (size < sizeof(AudioStreamBasicDescription)) return kAudioHardwareBadPropertySizeError;
         const AudioStreamBasicDescription *f = data, want = asbd(f->mSampleRate);
@@ -251,6 +314,7 @@ static OSStatus PerformDeviceConfigurationChange(AudioServerPlugInDriverRef d, A
     g.rate = rate;
     clock_reset(rate);   /* IO is stopped during a configuration change */
     pthread_mutex_unlock(&g.mu);
+    shm_publish(atomic_load(&g.shm));
     return 0;
 }
 
@@ -270,6 +334,7 @@ static OSStatus StartIO(AudioServerPlugInDriverRef d, AudioObjectID dev, UInt32 
         clock_reset(g.rate);
         pthread_mutex_unlock(&g.mu);
     }
+    shm_publish(atomic_load(&g.shm));
     return 0;
 }
 
@@ -278,6 +343,7 @@ static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID dev, UInt32 c
     (void)d; (void)dev; (void)client;
     unsigned n = atomic_load(&g.io_clients);
     while (n && !atomic_compare_exchange_weak(&g.io_clients, &n, n - 1)) {}
+    shm_publish(atomic_load(&g.shm));
     return 0;
 }
 
@@ -287,8 +353,11 @@ static OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef d, AudioObjectID dev
 {
     (void)d; (void)dev; (void)client;
     double now = (double)mach_absolute_time();
+    bae_shm *s = atomic_load_explicit(&g.shm, memory_order_acquire);
     for (;;) {
-        double lap = g.ticks_per_frame * PERIOD / (1.0 + (double)atomic_load_explicit(&g.ppb, memory_order_relaxed) * 1e-9);
+        int64_t ppb = s ? atomic_load_explicit(&s->ppb, memory_order_relaxed) : 0;
+        if (ppb > BAE_PPB_CAP || ppb < -BAE_PPB_CAP) ppb = ppb > 0 ? BAE_PPB_CAP : -BAE_PPB_CAP;
+        double lap = g.ticks_per_frame * PERIOD / (1.0 + (double)ppb * 1e-9);
         if (g.lap_host + lap > now) break;
         g.lap_host += lap;
         g.lap_sample += PERIOD;
@@ -313,11 +382,13 @@ static OSStatus BeginEndIO(AudioServerPlugInDriverRef d, AudioObjectID dev, UInt
     return 0;
 }
 
-/* WriteMix: the mixed output. BAE Player's tap has its copy; the device keeps nothing. */
+/* WriteMix: the mixed output, into the ring for baed. Before baed attaches, it goes nowhere. */
 static OSStatus DoIOOperation(AudioServerPlugInDriverRef d, AudioObjectID dev, AudioObjectID stream, UInt32 client, UInt32 op,
                               UInt32 frames, const AudioServerPlugInIOCycleInfo *c, void *buf, void *buf2)
 {
-    (void)d; (void)dev; (void)stream; (void)client; (void)op; (void)frames; (void)c; (void)buf; (void)buf2;
+    (void)d; (void)dev; (void)stream; (void)client; (void)c; (void)buf2;
+    bae_shm *s = atomic_load_explicit(&g.shm, memory_order_acquire);
+    if (s && op == kAudioServerPlugInIOOperationWriteMix && buf) bae_ring_write(&s->ring, buf, frames);
     return 0;
 }
 
@@ -328,6 +399,9 @@ static OSStatus Initialize(AudioServerPlugInDriverRef d, AudioServerPlugInHostRe
     (void)d;
     g.host = host;
     clock_reset(g.rate);
+#ifndef BAE_DRIVER_TEST
+    start_attaching();
+#endif
     return 0;
 }
 

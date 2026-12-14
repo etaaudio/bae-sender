@@ -22,7 +22,5 @@
 	<string>14.2</string>
 	<key>NSHighResolutionCapable</key>
 	<true/>
-	<key>NSAudioCaptureUsageDescription</key>
-	<string>BAE Player sends what you play to BAE through BAE's effects to ETA.</string>
 </dict>
 </plist>

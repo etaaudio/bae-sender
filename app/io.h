@@ -28,8 +28,6 @@ OSStatus   bae_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const Audio
                        AudioBufferList *out, const AudioTimeStamp *out_time, void *io);
 /* bae_io_proc as Core Audio's AudioDeviceIOProc type, for Swift (whose nullability rules differ from C's). */
 AudioDeviceIOProc bae_io_proc_ptr(void);
-/* Send the result to the sender's ring (app/ring.c) instead of the output; set before IO starts. */
-void bae_io_set_ring(bae_io *io, int on);
 
 /* Helpers for the main thread (not real-time). */
 void bae_settings_set_name(bae_settings *s, const char *utf8);

@@ -1,4 +1,4 @@
-/* BAE's ETA sender, for BAE Player (Swift). SPDX-License-Identifier: MPL-2.0 */
+/* BAE's ETA sender, for baed. SPDX-License-Identifier: MPL-2.0 */
 #ifndef BAE_SENDER_H
 #define BAE_SENDER_H
 
@@ -14,8 +14,15 @@ size_t bae_sender_status(char *out, size_t cap);
 void bae_sender_unpair(void);
 void bae_sender_set_rx_buffer(uint32_t ms);
 
-/* The BAE device, as the sender's source (source_bae.c). */
-void bae_src_set_device(uint32_t rate, int playing);
-int bae_src_take_ppb(int64_t *ppb);
+/* The BAE device, as the sender's source (source_bae.c): the driver's memory and the effects. */
+#include "bae_shm.h"
+#include "io.h"
+void bae_src_init(bae_shm *shm, bae_io *io);
+/* output: 0 the source's rate, 1 the DAC's highest PCM, 64/128/256 DSD, else PCM at most this many Hz */
+void bae_src_set_target(uint32_t hz);
+uint32_t bae_src_out_rate(void);        /* the rate the effects run at; 0 before sound */
+void bae_src_out(uint32_t *kind, uint32_t *dsd);   /* kind 0 PCM, 1 native DSD, 2 DoP; dsd 64/128/256 or 0 */
+/* the DAC's PCM rates, and how it takes DSD64 to DSD1024 (0 not, 1 native, 2 DoP), from the receiver */
+uint32_t bae_src_dac_rates(uint32_t *out, uint32_t max, uint32_t how[5]);
 
 #endif

@@ -1,66 +1,278 @@
 /* The BAE device as the sender's source (ETA's source_drv.h interface). SPDX-License-Identifier: MPL-2.0
  *
- * Apps play to BAE; BAE Player's tap runs the effects and writes the result to the ring (app/ring.c);
- * the sender reads it here. drv_set_ppb sets the rate the BAE device's clock runs at, so apps play
- * at the DAC's pace and the ring's level holds: nothing dropped, repeated or resampled, as ETA's
- * Windows driver source does (ETA windows/source_drv.c). BAE Player tells this file the device's
- * rate and whether anything is playing, and carries the offset to the driver ('bppb'). */
+ * Apps play to BAE; the driver writes the mix into the ring baed shares with it (shared/bae_shm.h).
+ * The sender reads it here, 30 ms behind, and turns it into what BAE's output rate asks for:
+ *   PCM:  upsampled once (resample.c) to a rate from the DAC's list, the effects (app/io.c) at that
+ *         rate, sent as it is.
+ *   DSD:  DSD64 to DSD1024. Upsampled once to 8x the source family (352.8 or 384 kHz), the effects
+ *         there, then interpolated to the DSD bit rate and turned into 1-bit by a noise-shaping
+ *         modulator (dsd.c), left and right on two real-time threads (DSD1024 is 45 Mbit/s per
+ *         channel); sent as native DSD if the receiver lists it, else as DoP inside PCM.
+ * Upsampling first and doing everything after at the high rate is the usual pro-audio order: the
+ * harmonics Harmonics and the peak guard make have room above 20 kHz instead of folding back.
+ * drv_set_ppb sets how fast the driver's clock runs, so apps play at the DAC's pace and the ring's
+ * level holds (ETA windows/source_drv.c does the same). */
 #include "source_drv.h"
+#include "bae_shm.h"
+#include "dsd.h"
 #include "eta_format.h"
-#include "ring.h"
-#include <stdatomic.h>
+#include "eta_proto.h"
+#include "io.h"
+#include "resample.h"
+#include <dispatch/dispatch.h>
+#include <mach/mach.h>
+#include <mach/mach_time.h>
+#include <pthread.h>
+#include <stdbool.h>
 #include <string.h>
 
-#define LAG_MS 30.0   /* how far behind the tap we read: its callbacks come a buffer at a time */
+#define LAG_MS 30.0   /* the driver writes a Core Audio buffer at a time */
+#define CHUNK  1024   /* frames per pass through the effects */
+#define MAX_RATES 16
+#define WORDS  256    /* DSD/DoP frames packed per pass */
 
-static _Atomic uint32_t rate;
-static _Atomic int running;
-static _Atomic int64_t ppb;
-static _Atomic int ppb_new;
+uint32_t eta_send_rate(void);
+uint32_t eta_send_caps(eta_cap_entry *out, uint32_t max);
 
-/* BAE Player: the BAE device's rate (0 = no device) and whether apps play to it. */
-void bae_src_set_device(uint32_t r, int playing)
+enum { PCM, NATIVE, DOP };
+
+static bae_shm *shm;
+static bae_io *io;
+static _Atomic uint32_t target;            /* 0 the source's rate, 1 the DAC's highest, 64/128/256 DSD, else Hz */
+static _Atomic uint32_t out_rate, out_kind, out_dsd;   /* what drv_read last produced */
+static _Atomic uint32_t plan_kind, plan_bits;          /* what drv_get_format last asked the sender for */
+static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
+#define NDSD 5   /* DSD64, 128, 256, 512, 1024 */
+static uint32_t rates[MAX_RATES], nrates, dsd_how[NDSD];  /* for the window, under mu */
+
+/* sender thread */
+static uint32_t cur_in, cur_p, cur_kind, cur_bits;
+static bae_rs rs;
+static float stage[2 * (CHUNK + 64)];
+static uint32_t staged;
+static bae_sdm sdm[2];
+static float prev[2];
+static uint8_t bits[2][WORDS * 32 + 256];   /* + one effected sample's worth at DSD1024 */
+static uint32_t nbits, marker;
+static bool heard;   /* any non-zero sample from the apps in the last drv_read */
+
+bool bae_src_heard(void) { return heard; }
+
+void bae_src_init(bae_shm *s, bae_io *i) { shm = s; io = i; }
+void bae_src_set_target(uint32_t hz) { atomic_store(&target, hz); }
+uint32_t bae_src_out_rate(void) { return atomic_load(&out_rate); }
+void bae_src_out(uint32_t *kind, uint32_t *dsd) { *kind = atomic_load(&out_kind); *dsd = atomic_load(&out_dsd); }
+
+uint32_t bae_src_dac_rates(uint32_t *out, uint32_t max, uint32_t how[NDSD])
 {
-    if (r != atomic_exchange(&rate, r)) bae_ring_resync();
-    atomic_store(&running, playing != 0);
+    pthread_mutex_lock(&mu);
+    uint32_t n = nrates < max ? nrates : max;
+    memcpy(out, rates, n * sizeof *out);
+    memcpy(how, dsd_how, sizeof dsd_how);
+    pthread_mutex_unlock(&mu);
+    return n;
 }
 
-/* BAE Player: the offset the sender wants on the BAE device, if it changed since the last call. */
-int bae_src_take_ppb(int64_t *out)
+static uint32_t family(uint32_t r) { return r % 44100 == 0 ? 44100 : 48000; }
+
+static bool listed(const eta_cap_entry *c, uint32_t n, eta_format f, uint32_t rate)
 {
-    if (!atomic_exchange(&ppb_new, 0)) return 0;
-    *out = atomic_load(&ppb);
-    return 1;
+    for (uint32_t i = 0; i < n; i++) if (c[i].format == f && c[i].rate == rate) return true;
+    return false;
 }
 
-int drv_open(void) { return atomic_load(&rate) ? 0 : -1; }
+static bool pcm_ok(const eta_cap_entry *c, uint32_t n, eta_phys p, uint32_t rate)
+{
+    eta_caps k = { 0 };
+    for (uint32_t i = 0; i < n; i++) k.e[k.n++] = c[i];
+    return eta_choose_wire(p, rate, &k) != 0;
+}
 
+/* How the DAC takes DSD at `bitrate`: NATIVE (DSD_U32 at bitrate / 32), DOP (24-bit PCM at
+ * bitrate / 16), or PCM (not at all). */
+static uint32_t dsd_way(const eta_cap_entry *c, uint32_t n, uint32_t bitrate)
+{
+    if (listed(c, n, ETA_FMT_DSD_U32_BE, bitrate / 32) || listed(c, n, ETA_FMT_DSD_U32_LE, bitrate / 32)) return NATIVE;
+    if (pcm_ok(c, n, ETA_PHYS_S24_4, bitrate / 16)) return DOP;
+    return PCM;
+}
+
+int drv_open(void) { return atomic_load(&shm->rate) ? 0 : -1; }
+
+/* What to send: the source's rate, a rate from the DAC's list, or DSD as the DAC takes it (stepping
+ * down 256 -> 128 -> 64, then to the DAC's highest PCM). BAE never resamples down. Sound at another
+ * rate or format than the stream's makes the sender re-open the stream at this one. */
 drv_format drv_get_format(void)
 {
-    uint32_t r = atomic_load(&rate);
-    return (drv_format){ r, ETA_PHYS_F32, r != 0, atomic_load(&running) != 0 };
+    eta_cap_entry c[ETA_CAPS_MAX];
+    uint32_t r = atomic_load(&shm->rate), t = atomic_load(&target), n = eta_send_caps(c, ETA_CAPS_MAX);
+    uint32_t list[MAX_RATES], nl = 0, how[NDSD], fam = family(r ? r : 44100);
+    for (uint32_t i = 0; i < n; i++) {   /* the PCM rates the effects' float output can go out at, lowest first */
+        uint32_t x = c[i].rate, k = 0;
+        if (!pcm_ok(c, n, ETA_PHYS_F32, x)) continue;
+        while (k < nl && list[k] < x) k++;
+        if ((k < nl && list[k] == x) || nl == MAX_RATES) continue;
+        memmove(list + k + 1, list + k, (nl - k) * sizeof *list);
+        list[k] = x;
+        nl++;
+    }
+    for (int i = 0; i < NDSD; i++) how[i] = dsd_way(c, n, (64u << i) * fam);
+    pthread_mutex_lock(&mu);
+    memcpy(rates, list, nl * sizeof *list);
+    nrates = nl;
+    memcpy(dsd_how, how, sizeof how);
+    pthread_mutex_unlock(&mu);
+
+    if (t == 64 || t == 128 || t == 256 || t == 512 || t == 1024) {
+        for (uint32_t d = t, i = (uint32_t)__builtin_ctz(t / 64); d >= 64; d /= 2, i--) {
+            uint32_t b = d * fam, way = how[i];
+            if (way == PCM) continue;
+            atomic_store(&plan_kind, way);
+            atomic_store(&plan_bits, b);
+            return (drv_format){ way == NATIVE ? b / 32 : b / 16, way == NATIVE ? ETA_PHYS_DSD32 : ETA_PHYS_S24_4,
+                                 r != 0, atomic_load(&shm->running) != 0 };
+        }
+        t = 1;   /* no DSD at all: the DAC's highest PCM */
+    }
+    uint32_t out = r;
+    for (uint32_t i = 0; t && i < nl; i++)
+        if (list[i] > out && (t == 1 || list[i] <= t)) out = list[i];
+    atomic_store(&plan_kind, PCM);
+    return (drv_format){ out, ETA_PHYS_F32, r != 0, atomic_load(&shm->running) != 0 };
+}
+
+/* k frames (k <= CHUNK) of the source, upsampled to cur_p and through the effects, into wet. */
+static void effected(uint32_t r, uint32_t k, float *wet)
+{
+    static float in[2 * CHUNK];
+    while (staged < k) {
+        uint32_t m = (uint32_t)(((uint64_t)(k - staged) * rs.m + rs.l - 1) / rs.l);
+        if (!m) m = 1;
+        bae_ring_read(&shm->ring, in, m, r, LAG_MS);
+        for (uint32_t i = 0; i < 2 * m && !heard; i++) heard = in[i] != 0;
+        staged += bae_rs_run(&rs, in, m, stage + 2 * staged);
+    }
+    AudioBufferList a = { 1, { { 2, k * 8, stage } } }, b = { 1, { { 2, k * 8, wet } } };
+    bae_io_proc(0, NULL, &a, NULL, &b, NULL, io);
+    staged -= k;
+    memmove(stage, stage + 2 * k, (size_t)staged * 2 * sizeof(float));
+}
+
+/* One channel's bits for m effected samples, from bits[ch][at]: each sample is interpolated to the
+ * bit rate (linear: its images sit at multiples of 352.8 kHz, far above the audio and under the
+ * modulator's own noise there) and modulated at 50% for full scale, as SACD does. */
+static void modulate(int ch, const float *wet, uint32_t m, uint32_t k_per, uint32_t at)
+{
+    for (uint32_t i = 0; i < m; i++) {
+        float x = wet[2 * i + ch];
+        x = x > 1 ? 1 : x < -1 ? -1 : x;
+        for (uint32_t j = 0; j < k_per; j++)
+            bits[ch][at + i * k_per + j] = (uint8_t)bae_sdm_bit(&sdm[ch], 0.5 * (prev[ch] + (x - prev[ch]) * (float)(j + 1) / (float)k_per));
+        prev[ch] = x;
+    }
+}
+
+/* The right channel's modulator runs here while the sender's thread does the left. */
+static struct { const float *wet; uint32_t m, k_per, at; } job;
+static dispatch_semaphore_t go, done;
+
+static void *right_channel(void *arg)
+{
+    (void)arg;
+    pthread_setname_np("BAE DSD right");
+    mach_timebase_info_data_t tb;
+    mach_timebase_info(&tb);
+    uint32_t ms = (uint32_t)(1000000ull * tb.denom / tb.numer);   /* 1 ms in ticks */
+    thread_time_constraint_policy_data_t p = { ms / 2, ms / 4, ms * 2 / 5, 1 };   /* as the sender's own thread */
+    thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&p, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
+    for (;;) {
+        dispatch_semaphore_wait(go, DISPATCH_TIME_FOREVER);
+        modulate(1, job.wet, job.m, job.k_per, job.at);
+        dispatch_semaphore_signal(done);
+    }
+    return NULL;
+}
+
+/* Bits for both channels until there are `need`. */
+static void make_bits(uint32_t r, uint32_t need, uint32_t k_per)
+{
+    static float wet[2 * CHUNK];
+    if (!go) {   /* ponytail: the helper lives for the process, idle unless DSD goes out */
+        go = dispatch_semaphore_create(0);
+        done = dispatch_semaphore_create(0);
+        pthread_t t;
+        pthread_create(&t, NULL, right_channel, NULL);
+        pthread_detach(t);
+    }
+    while (nbits < need) {
+        uint32_t m = (need - nbits + k_per - 1) / k_per;
+        if (m > CHUNK) m = CHUNK;
+        effected(r, m, wet);
+        job.wet = wet; job.m = m; job.k_per = k_per; job.at = nbits;
+        dispatch_semaphore_signal(go);
+        modulate(0, wet, m, k_per, nbits);
+        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+        nbits += m * k_per;
+    }
 }
 
 void drv_read(eta_format w, uint8_t *out, uint32_t frames)
 {
-    static float tmp[2 * 4096];
-    uint32_t r = atomic_load(&rate), bpf = eta_bytes_per_frame(w);
+    static float wet[2 * CHUNK];
+    static uint8_t packed[WORDS * 8];
+    uint32_t r = atomic_load(&shm->rate), bpf = eta_bytes_per_frame(w), wire = eta_send_rate();
+    if (!r) r = 48000;
+    heard = false;
+    uint32_t kind = PCM, b = 0;
+    if (w == ETA_FMT_DSD_U32_BE || w == ETA_FMT_DSD_U32_LE) kind = NATIVE, b = wire * 32;
+    else if (atomic_load(&plan_kind) == DOP && wire * 16 == atomic_load(&plan_bits)) kind = DOP, b = wire * 16;
+    uint32_t p = kind == PCM ? (wire > r ? wire : r) : family(b) * 8;
+    if (r != cur_in || p != cur_p || kind != cur_kind || b != cur_bits) {
+        cur_in = r; cur_p = p; cur_kind = kind; cur_bits = b; staged = 0; nbits = 0; marker = 0;
+        bae_rs_init(&rs, r, p);   /* allocates once per change of rates */
+        bae_sdm_init(&sdm[0]); bae_sdm_init(&sdm[1]);
+        prev[0] = prev[1] = 0;
+        bae_ring_resync(&shm->ring);
+        bae_io_set_rate(io, p);   /* baed builds the effects for this rate */
+        atomic_store(&out_rate, p);
+        atomic_store(&out_kind, kind);
+        atomic_store(&out_dsd, b ? b / family(b) : 0);
+    }
+    if (kind == PCM) {
+        while (frames) {
+            uint32_t k = frames < CHUNK ? frames : CHUNK;
+            effected(r, k, wet);
+            if (eta_convert(ETA_PHYS_F32, w, (const uint8_t *)wet, out, k)) memset(out, 0, (size_t)k * bpf);
+            out += (size_t)k * bpf;
+            frames -= k;
+        }
+        return;
+    }
+    uint32_t per = kind == NATIVE ? 32 : 16, k_per = b / p;   /* bits per frame per channel; bits per effected sample */
     while (frames) {
-        uint32_t k = frames < 4096 ? frames : 4096;
-        bae_ring_read(tmp, k, r ? r : 48000, LAG_MS);
-        if (eta_convert(ETA_PHYS_F32, w, (const uint8_t *)tmp, out, k)) memset(out, 0, (size_t)k * bpf);
-        out += (size_t)k * bpf;
-        frames -= k;
+        uint32_t f = frames < WORDS ? frames : WORDS;
+        make_bits(r, f * per, k_per);
+        for (uint32_t i = 0; i < f; i++)
+            for (int ch = 0; ch < 2; ch++) {
+                uint32_t v = 0;
+                for (uint32_t j = 0; j < per; j++) v = v << 1 | bits[ch][i * per + j];   /* oldest bit first */
+                uint8_t *o = packed + 8 * i + 4 * ch;
+                if (kind == NATIVE) { o[0] = (uint8_t)(v >> 24); o[1] = (uint8_t)(v >> 16); o[2] = (uint8_t)(v >> 8); o[3] = (uint8_t)v; }
+                else eta_put32(o, (marker ? 0xFAu : 0x05u) << 16 | v);   /* DoP: the marker, then 16 DSD bits */
+                if (ch == 1) marker ^= 1;
+            }
+        for (int ch = 0; ch < 2; ch++) memmove(bits[ch], bits[ch] + f * per, nbits - f * per);
+        nbits -= f * per;
+        if (eta_convert(kind == NATIVE ? ETA_PHYS_DSD32 : ETA_PHYS_S24_4, w, packed, out, f)) memset(out, 0, (size_t)f * bpf);
+        out += (size_t)f * bpf;
+        frames -= f;
     }
 }
 
-void drv_set_ppb(int64_t p)
-{
-    if (p != atomic_exchange(&ppb, p)) atomic_store(&ppb_new, 1);
-}
+void drv_set_ppb(int64_t p) { atomic_store(&shm->ppb, p > BAE_PPB_CAP ? BAE_PPB_CAP : p < -BAE_PPB_CAP ? -BAE_PPB_CAP : p); }
 
 drv_stats drv_get_stats(void)
 {
-    bae_ring_stats s = bae_ring_get_stats(atomic_load(&rate));
+    bae_ring_stats s = bae_ring_get_stats(&shm->ring, atomic_load(&shm->rate));
     return (drv_stats){ s.silent, s.resyncs, s.level_ms };
 }

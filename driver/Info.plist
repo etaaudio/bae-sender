@@ -36,5 +36,9 @@
 			<string>FF7C651A-EF0B-40A4-BC53-C0B2F1430022</string>
 		</array>
 	</dict>
+	<key>AudioServerPlugIn_MachServices</key>
+	<array>
+		<string>com.etaaudio.baed</string>
+	</array>
 </dict>
 </plist>
