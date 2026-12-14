@@ -35,11 +35,19 @@ app: ffi build/bae-player
 	cp build/bae-player "$(APP)/Contents/MacOS/BAE Player"
 	codesign --force -s - "$(APP)"
 
-build/bae-player: app/io.c app/io.h app/AudioEngine.swift app/BAEPlayer.swift app/bridging.h $(RLIB)
-	mkdir -p build
-	$(CC) $(CFLAGS) -Ibae-ffi/include -c app/io.c -o build/io.o
+# The sender: ETA's eta-send and protocol code (MIT, sender/eta_send.c and sender/eta/), with the
+# BAE device as its source (sender/source_bae.c) and the ring from the audio callback (app/ring.c).
+SENDER_SRC := sender/eta_send.c sender/sender.c sender/source_bae.c app/ring.c $(wildcard sender/eta/*.c)
+SENDER_OBJ := $(patsubst %.c,build/obj/%.o,$(notdir $(SENDER_SRC)))
+vpath %.c sender sender/eta app
+
+build/obj/%.o: %.c sender/*.h sender/eta/*.h app/*.h
+	mkdir -p build/obj
+	$(CC) $(CFLAGS) -DNET_UDP_ONLY -Ibae-ffi/include -Isender -Isender/eta -Iapp -c $< -o $@
+
+build/bae-player: build/obj/io.o $(SENDER_OBJ) app/AudioEngine.swift app/BAEPlayer.swift app/bridging.h $(RLIB)
 	swiftc -O -swift-version 5 -target arm64-apple-macos$(MACOS) -parse-as-library -Xcc -Ibae-ffi/include -import-objc-header app/bridging.h \
-		app/BAEPlayer.swift app/AudioEngine.swift build/io.o $(RLIB) \
+		app/BAEPlayer.swift app/AudioEngine.swift build/obj/io.o $(SENDER_OBJ) $(RLIB) \
 		-framework CoreAudio -framework AudioToolbox -framework ServiceManagement -o $@
 
 $(RLIB): bae-ffi/src/lib.rs bae-ffi/src/dsp.rs bae-ffi/Cargo.toml
@@ -65,8 +73,11 @@ check: $(RLIB)
 		tests/test_driver.c driver/BAEDriver.c -framework CoreFoundation -framework CoreAudio -o build/test_driver
 	build/test_driver
 	$(CC) -std=c11 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ibae-ffi/include -Iapp \
-		tests/test_io.c app/io.c $(RLIB) -framework CoreAudio -o build/test_io
+		tests/test_io.c app/io.c app/ring.c $(RLIB) -framework CoreAudio -o build/test_io
 	build/test_io
+	$(CC) -std=c11 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Iapp \
+		tests/test_ring.c app/ring.c -o build/test_ring
+	build/test_ring
 
 lint:
 	cargo clippy $(MANIFEST) --all-targets -- -D warnings

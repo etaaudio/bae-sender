@@ -76,6 +76,27 @@ int main(void)
     mach_timebase_info_data_t tb; mach_timebase_info(&tb);
     double secs = (double)(h1 - h0) * tb.numer / tb.denom / 1e9, rate = (s1 - s0) / secs;
     assert(rate > 95990 && rate < 96010);
+    /* The clock follows 'bppb': +1000 ppm runs 1000 ppm fast. */
+    a = addr('bppb');
+    assert((*d)->IsPropertySettable(d, 2, 0, &a, &settable) == 0 && settable);
+    SInt64 ppb = 1000000;
+    CFNumberRef n = CFNumberCreate(NULL, kCFNumberSInt64Type, &ppb);
+    assert((*d)->SetPropertyData(d, 2, 0, &a, 0, NULL, sizeof n, &n) == 0);
+    CFRelease(n);
+    CFNumberRef got = NULL;
+    assert((*d)->GetPropertyData(d, 2, 0, &a, 0, NULL, sizeof got, &size, &got) == 0 && got);
+    SInt64 back = 0; CFNumberGetValue(got, kCFNumberSInt64Type, &back); CFRelease(got);
+    assert(back == 1000000);
+    (*d)->StopIO(d, 2, 1);
+    assert((*d)->StartIO(d, 2, 1) == 0);
+    (*d)->GetZeroTimeStamp(d, 2, 1, &s0, &h0, &seed);
+    usleep(1200000);
+    (*d)->GetZeroTimeStamp(d, 2, 1, &s1, &h1, &seed);
+    secs = (double)(h1 - h0) * tb.numer / tb.denom / 1e9; rate = (s1 - s0) / secs;
+    assert(rate > 96060 && rate < 96130);   /* 96 kHz + 1000 ppm = 96,096 */
+    ppb = 0; n = CFNumberCreate(NULL, kCFNumberSInt64Type, &ppb);
+    (*d)->SetPropertyData(d, 2, 0, &a, 0, NULL, sizeof n, &n); CFRelease(n);
+
     a = addr(kAudioDevicePropertyDeviceIsRunning);
     UInt32 running = 0;
     assert((*d)->GetPropertyData(d, 2, 0, &a, 0, NULL, sizeof running, &size, &running) == 0 && running == 1);

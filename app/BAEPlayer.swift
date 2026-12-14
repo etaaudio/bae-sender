@@ -759,7 +759,7 @@ struct PlayerView: View {
                         HStack {
                             Text("OUTPUT").font(monoLabel).tracking(1.7)
                             Spacer()
-                            Text(engine.etaName).fontWeight(.semibold)
+                            Text(receiverText).fontWeight(.semibold)
                             Text(showOutput ? "▾" : "▸").font(.system(size: 11)).foregroundStyle(Color.soft)
                         }.contentShape(Rectangle()).onTapGesture { showOutput.toggle() }
                         Knob(label: "Gain", value: $m.gain, range: -20...20, step: 0.5, format: { "\($0 > 0 ? "+" : "")\($0.formatted()) dB" },
@@ -772,6 +772,10 @@ struct PlayerView: View {
                             Text("Off").tag(0); Text("2x").tag(1); Text("4x").tag(2); Text("8x").tag(3); Text("16x").tag(4)
                         }.padding(.top, 10)
                         if showOutput {
+                            Text(pairingNote).foregroundStyle(Color.soft).padding(.top, 8)
+                            Picker("Network", selection: $engine.iface) {
+                                ForEach(Array(Set(linkLocalInterfaces() + [engine.iface])).sorted(), id: \.self) { Text($0).tag($0) }
+                            }.padding(.top, 6)
                             Picker("Peak guard", selection: Binding(get: { m.guardOn }, set: { m.guardOn = $0; m.changed() })) {
                                 Text("Intelligent (peak limiter)").tag(true); Text("Off").tag(false)
                             }.padding(.top, 10)
@@ -792,13 +796,31 @@ struct PlayerView: View {
         case .paused(let p):
             switch p {
             case .noDriver: return "BAE device missing"
-            case .noETA: return "ETA not found"
             case .noPermission: return "needs permission"
-            case .exclusive: return "ETA in exclusive use"
             case .unsupportedFormat: return "unsupported format"
             case .error(let e): return e
             }
         }
+    }
+
+    /// The receiver, from the sender's status (ETA's status-socket "state" and "receiver").
+    private var receiverText: String {
+        let st = engine.sender["state"] as? String ?? ""
+        let name = (engine.sender["receiver"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "ETA receiver"
+        switch st {
+        case "STREAMING": return "\(name) · sending"
+        case "READY", "PROBING", "OPENING", "CLOSING": return "\(name) · ready"
+        case "": return "ETA receiver · starting"
+        default: return "ETA receiver · looking"
+        }
+    }
+
+    private var pairingNote: String {
+        let st = engine.sender["state"] as? String ?? ""
+        if ["DISCOVERING", "FAULT", "", "RESTARTING"].contains(st) {
+            return "BAE Player is its own ETA sender on \(engine.iface). If the receiver already has a sender, pair BAE from the receiver: press p in eta-tui there."
+        }
+        return "BAE Player sends to the receiver as its own sender. The receiver plays the newest music, from BAE or from the Mac's ETA."
     }
 
     private var engineNote: String {
