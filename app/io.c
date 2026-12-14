@@ -32,6 +32,7 @@ struct bae_io {
     _Atomic uint32_t sseq;                    /* settings mailbox: odd while the main thread writes */
     bae_settings sbox;
     uint32_t applied;                         /* callback: the last sseq it applied */
+    _Atomic uint32_t taken, rejected, unbuilt; /* settings the callback took; the DSP refused; arrived with no build */
     mach_timebase_info_data_t tb;
 };
 
@@ -111,8 +112,15 @@ static void take_settings(bae_io *io, uint32_t fs)
     atomic_thread_fence(memory_order_acquire);
     if (atomic_load_explicit(&io->sseq, memory_order_relaxed) != q1) return;
     io->applied = q1;
-    if (io->active) bae_dsp_set(io->active->dsp, (float)fs, &s);
-    if (io->warming) bae_dsp_set(io->warming->dsp, (float)fs, &s);
+    atomic_fetch_add_explicit(&io->taken, 1, memory_order_relaxed);
+    if (!io->active && !io->warming) atomic_fetch_add_explicit(&io->unbuilt, 1, memory_order_relaxed);
+    if (io->active && bae_dsp_set(io->active->dsp, (float)fs, &s)) atomic_fetch_add_explicit(&io->rejected, 1, memory_order_relaxed);
+    if (io->warming && bae_dsp_set(io->warming->dsp, (float)fs, &s)) atomic_fetch_add_explicit(&io->rejected, 1, memory_order_relaxed);
+}
+
+void bae_io_settings_counts(const bae_io *io, uint32_t out[3])
+{
+    out[0] = atomic_load(&io->taken); out[1] = atomic_load(&io->rejected); out[2] = atomic_load(&io->unbuilt);
 }
 
 void bae_io_set_on(bae_io *io, int on) { atomic_store(&io->on, on != 0); atomic_store(&io->faded_out, 0); }

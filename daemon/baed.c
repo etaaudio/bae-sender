@@ -60,6 +60,7 @@ static size_t shm_size;
 static bae_io *io;
 static uint32_t built_rate, built_os = 0xffffffff;
 static int attaches;
+static uint32_t settings_rx;   /* settings messages from BAE Player */
 static dispatch_queue_t mq;   /* everything but the sender's thread and the effects */
 static char cur[32];          /* the interface the sender runs on: st.iface, or automatic's pick */
 
@@ -221,10 +222,12 @@ static char *status_json(void)
     for (uint32_t i = 0; i < n; i++)
         snprintf(rates + strlen(rates), sizeof rates - strlen(rates), "%s%u", i ? "," : "", list[i]);
     strlcat(rates, "]", sizeof rates);
+    uint32_t sc[3];
+    bae_io_settings_counts(io, sc);
     char *j = NULL;
-    asprintf(&j, "{\"attached\":%s,\"rate\":%u,\"out_rate\":%u,\"stage_rate\":%u,\"proc\":%u,\"target\":%u,\"dac_rates\":%s,\"dsd\":[%u,%u,%u,%u,%u],\"out_kind\":%u,\"out_dsd\":%u,\"running\":%s,\"tone\":%s,\"cpu\":%.2f,\"guard_db\":%.2f,\"iface\":\"%s\",\"active_iface\":\"%s\",\"sender\":%s}",
+    asprintf(&j, "{\"attached\":%s,\"rate\":%u,\"out_rate\":%u,\"stage_rate\":%u,\"proc\":%u,\"target\":%u,\"dac_rates\":%s,\"dsd\":[%u,%u,%u,%u,%u],\"out_kind\":%u,\"out_dsd\":%u,\"running\":%s,\"tone\":%s,\"cpu\":%.2f,\"guard_db\":%.2f,\"settings\":[%u,%u,%u,%u],\"iface\":\"%s\",\"active_iface\":\"%s\",\"sender\":%s}",
              attaches ? "true" : "false", atomic_load(&shm->rate), bae_src_out_rate(), bae_src_stage_rate(), st.proc ? st.proc : 1, st.out_hz, rates, how[0], how[1], how[2], how[3], how[4], kind, dsd, atomic_load(&shm->running) ? "true" : "false",
-             st.tone ? "true" : "false", s.period_ns > 0 ? s.avg_ns / s.period_ns * 100 : 0, s.guard_db_max, st.iface, cur, snd);
+             st.tone ? "true" : "false", s.period_ns > 0 ? s.avg_ns / s.period_ns * 100 : 0, s.guard_db_max, settings_rx, sc[0], sc[1], sc[2], st.iface, cur, snd);
     return j;
 }
 
@@ -265,6 +268,7 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
             xpc_dictionary_set_string(r, "error", "settings: wrong size (BAE Player and baed from different builds?)");
         } else {
             memcpy(&st.s, d, sizeof st.s);
+            settings_rx++;
             bae_io_set_settings(io, &st.s);   /* the running effects take them at the next block, no rebuild */
             rebuild_if_needed();
             save();
