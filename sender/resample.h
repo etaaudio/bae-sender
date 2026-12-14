@@ -15,6 +15,9 @@ enum {
                        * Used for the first doubling (bae_rs_sinc_stages), where it's cheap */
     BAE_RS_SINC_REST, /* 32 taps a phase: after BAE_RS_SINC, the rest of the way up (an easy job: the audio
                        * already ends at a quarter of its input rate) */
+    BAE_RS_DOWN,      /* the only kind that goes down (in > out): from the processing rate to the output's,
+                       * flat to 0.455 of the OUTPUT rate, about 90 dB down by its Nyquist; 128 taps a phase
+                       * times in/out, so as steep as LINEAR measured at the output */
 };
 
 /* Sinc's two stages for in -> out: the first doubles (or, below 2x, goes all the way), the second
@@ -29,8 +32,8 @@ typedef struct {
     int shared;            /* ph belongs to the cache (bae_rs_init_fast), not to this one */
 } bae_rs;
 
-/* in -> out, out >= in. Allocates (minimum phase also runs an FFT): call when the rates or the
- * filter change, not per block. 0, or -1 (out of memory, or out < in: then it copies). */
+/* in -> out: out >= in, or any ratio with BAE_RS_DOWN. Allocates (minimum phase also runs an FFT): call when the rates or the
+ * filter change, not per block. 0, or -1 (out of memory, or out < in without BAE_RS_DOWN: then it copies). */
 int bae_rs_init(bae_rs *r, uint32_t in, uint32_t out, int kind);
 void bae_rs_free(bae_rs *r);
 /* For the sender's thread, which mustn't stall: the filter from the cache if it's built; a minimum-

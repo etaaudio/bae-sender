@@ -39,6 +39,11 @@ pub struct bae_settings {
     pub guard: u8, // 0 off, 1 limiter
     pub os: u8,    // log2 of the oversampling factor, 0..=4 (1x..16x); OS_AUTO picks by rate. Not in preset links.
     pub name: [u8; NAME_BYTES],
+    // B-Mode's notch mode, after name so every older field keeps its place (added in 0.2).
+    pub bell: u8,     // 0 the shelf, 1 the notch
+    pub bell_hz: f32, // 10..40000
+    pub bell_db: f32, // -10..10
+    pub bell_q: f32,  // 0.1..20
 }
 
 const TUBES: [&str; 6] = ["300b", "845", "6sn7", "12au7", "tape", "vinyl"];
@@ -55,6 +60,7 @@ impl Default for bae_settings {
             levels: LEVELS, phases: [1.0; 5],
             feed: 0, feed_db: 6.0, feed_hz: 700.0, feed_us: 280.0, feed_res: 6.0, feed_src: 0.0,
             guard: 1, os: OS_AUTO, name: [0; NAME_BYTES],
+            bell: 0, bell_hz: 1000.0, bell_db: -6.0, bell_q: 2.0,
         }
     }
 }
@@ -92,7 +98,8 @@ fn to_dsp(s: &bae_settings, fs: f32) -> Option<Settings> {
         && s.phases.iter().all(|&p| p == 1.0 || p == -1.0)
         && s.feed <= 6 && within(s.feed_db, 1.0, 15.0) && within(s.feed_hz, 300.0, 2000.0)
         && within(s.feed_us, 100.0, 700.0) && within(s.feed_res, 0.0, 6.0) && within(s.feed_src, -1.0, 3.0)
-        && s.guard <= 1 && (s.os <= 4 || s.os == OS_AUTO);
+        && s.guard <= 1 && (s.os <= 4 || s.os == OS_AUTO)
+        && s.bell <= 1 && within(s.bell_hz, 10.0, 40000.0) && within(s.bell_db, -10.0, 10.0) && within(s.bell_q, 0.1, 20.0);
     if !ok { return None; }
     let sat = [Sat::Soft, Sat::Hard, Sat::Asym, Sat::Gentle][s.sat as usize];
     Some(Settings {
@@ -100,6 +107,10 @@ fn to_dsp(s: &bae_settings, fs: f32) -> Option<Settings> {
         bmode: s.bmode == 1,
         bmode_hz: s.bmode_hz,
         bmode_db: s.bmode_db,
+        bell: s.bell == 1,
+        bell_hz: s.bell_hz,
+        bell_db: s.bell_db,
+        bell_q: s.bell_q,
         harm: match s.harm_kind { 0 => Harm::Off, 1 => Harm::Tube(s.harm_index as usize), 2 => Harm::Custom, _ => Harm::Sat(sat) },
         drive_db: s.drive_db,
         mix: s.mix,
@@ -290,7 +301,9 @@ fn list5(v: &str, ok: impl Fn(&str) -> Option<f32>) -> Option<[f32; 5]> {
 }
 
 /// Field order: preset.js FIELDS. Reading and writing both follow it.
-const KEYS: [&str; 16] = ["tube", "td", "tm", "hp", "tc", "tp", "xf", "fdb", "fhz", "fus", "fres", "fsrc", "bm", "bdb", "guard", "order"];
+/// eta-bae adds B-Mode's notch at the end (bk, nhz, ndb, nq): the extension and the VST ignore keys they don't know.
+const KEYS: [&str; 20] = ["tube", "td", "tm", "hp", "tc", "tp", "xf", "fdb", "fhz", "fus", "fres", "fsrc", "bm", "bdb", "guard", "order",
+                          "bk", "nhz", "ndb", "nq"];
 
 /// Applies one key's value to `s` if it is valid. Ok(()) applied; Err(()) dropped (default kept).
 fn apply(s: &mut bae_settings, key: &str, v: &str) -> Result<(), ()> {
@@ -322,6 +335,10 @@ fn apply(s: &mut bae_settings, key: &str, v: &str) -> Result<(), ()> {
         }
         "bdb" => set(num_ok(v, -12.0, 12.0, 1.0), &mut s.bmode_db),
         "guard" => match v { "limiter" | "cap" => { s.guard = 1; Ok(()) } "off" => { s.guard = 0; Ok(()) } _ => Err(()) },
+        "bk" => match v { "notch" => { s.bell = 1; Ok(()) } "shelf" => { s.bell = 0; Ok(()) } _ => Err(()) },
+        "nhz" => set(num_ok(v, 10.0, 40000.0, 1.0), &mut s.bell_hz),
+        "ndb" => set(num_ok(v, -10.0, 10.0, 0.5), &mut s.bell_db),
+        "nq" => set(num_ok(v, 0.1, 20.0, 0.1), &mut s.bell_q),
         _ => Err(()),
     }
 }
@@ -390,6 +407,10 @@ pub fn format(s: &bae_settings) -> Option<String> {
     if s.bmode == 1 { put("bm", num_str(s.bmode_hz)); }
     if s.bmode_db != d.bmode_db { put("bdb", num_str(s.bmode_db)); }
     if s.guard == 0 { put("guard", "off".into()); }
+    if s.bell == 1 { put("bk", "notch".into()); }
+    if s.bell_hz != d.bell_hz { put("nhz", num_str(s.bell_hz.round())); }
+    if s.bell_db != d.bell_db { put("ndb", num_str(s.bell_db)); }
+    if s.bell_q != d.bell_q { put("nq", num_str((s.bell_q * 10.0).round() / 10.0)); }
     Some(out)
 }
 
@@ -427,7 +448,7 @@ pub unsafe extern "C" fn bae_preset_format(s: *const bae_settings, out: *mut c_c
 mod ffi_tests {
     use super::*;
 
-    const BAE_SETTINGS_SIZE: usize = 260; // include/bae_ffi.h
+    const BAE_SETTINGS_SIZE: usize = 272; // include/bae_ffi.h
 
     fn parsed(link: &str) -> (bae_settings, Vec<String>) { parse(link).expect("should parse") }
 
@@ -440,6 +461,21 @@ mod ffi_tests {
         assert_eq!((s.harm_kind, s.harm_index, s.drive_db, s.feed, s.bmode, s.bmode_hz), (1, 0, 3.0, 1, 1, 20.0));
         assert_eq!(s.feed_db, 6.0, "left out: the default");
         assert_eq!(format(&s).unwrap(), link);
+    }
+
+    #[test]
+    fn notch_round_trips_and_older_readers_ignore_it() {
+        let mut s = bae_settings { bmode: 1, bell: 1, bell_hz: 3150.0, bell_db: -7.5, bell_q: 4.2, ..bae_settings::default() };
+        s.set_name("Notch");
+        let link = format(&s).expect("valid");
+        assert!(link.contains("bk=notch") && link.contains("nhz=3150") && link.contains("ndb=-7.5") && link.contains("nq=4.2"), "{link}");
+        let (back, warnings) = parse(&link).expect("parses");
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!((back.bell, back.bell_hz, back.bell_db, back.bell_q), (1, 3150.0, -7.5, 4.2));
+        // out of range: dropped to the default with a warning, as for every other field
+        let (bad, w) = parse(&format!("{LINK}v=1&n=x&bk=notch&nhz=50000&nq=0")).expect("parses");
+        assert_eq!((bad.bell, bad.bell_hz, bad.bell_q), (1, 1000.0, 2.0));
+        assert_eq!(w.len(), 2);
     }
 
     #[test]

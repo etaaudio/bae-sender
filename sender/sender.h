@@ -22,7 +22,9 @@ void bae_src_init(bae_shm *shm, bae_io *io);
 void bae_src_set_target(uint32_t hz);
 void bae_src_set_filter(int kind);      /* upsampling filter: 0 linear phase, 1 long linear phase, 2 minimum phase */
 void bae_src_set_modulator(int kind);   /* DSD: 0 standard (5th order), 1 precision (7th order) */
-uint32_t bae_src_out_rate(void);        /* the rate the effects run at; 0 before sound */
+uint32_t bae_src_out_rate(void);        /* the rate the effects run at (the processing rate); 0 before sound */
+uint32_t bae_src_stage_rate(void);      /* what their output is filtered down to: the wire's, or DSD's 8x stage */
+void bae_src_set_processing(uint32_t factor);   /* the whole Tone chain at 1 (off), 2, 4, 8 or 16 times the source */
 void bae_src_out(uint32_t *kind, uint32_t *dsd);   /* kind 0 PCM, 1 native DSD, 2 DoP; dsd 64/128/256 or 0 */
 /* the DAC's PCM rates, and how it takes DSD64 to DSD1024 (0 not, 1 native, 2 DoP), from the receiver */
 uint32_t bae_src_dac_rates(uint32_t *out, uint32_t max, uint32_t how[5]);

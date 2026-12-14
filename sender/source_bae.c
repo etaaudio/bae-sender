@@ -9,8 +9,10 @@
  *         way to the DSD bit rate, and a noise-shaping modulator (dsd.c, 5th or 7th order) to 1 bit,
  *         left and right on two real-time threads; sent as native DSD if the receiver lists it,
  *         else as DoP inside PCM.
- * The first upsampling filter is the listener's choice: linear phase, long linear phase, or
- * minimum phase (resample.c).
+ * The first upsampling filter is the listener's choice: linear phase, long linear phase, minimum
+ * phase or Sinc (resample.c). The processing rate can run the whole Tone chain higher still (2x to 16x
+ * the source, up to 1.536 MHz): upsample to it, the effects there, then filter down (BAE_RS_DOWN) to
+ * the rate above.
  * Upsampling first and doing everything after at the high rate is the usual pro-audio order: the
  * harmonics Harmonics and the peak guard make have room above 20 kHz instead of folding back.
  * drv_set_ppb sets how fast the driver's clock runs, so apps play at the DAC's pace and the ring's
@@ -45,6 +47,8 @@ static _Atomic uint32_t target;            /* 0 the source's rate, 1 the DAC's h
 static _Atomic uint32_t out_rate, out_kind, out_dsd;   /* what drv_read last produced */
 static _Atomic uint32_t plan_kind, plan_bits;          /* what drv_get_format last asked the sender for */
 static _Atomic int filter_kind = BAE_RS_LINEAR, mod_kind = BAE_SDM_STANDARD;
+static _Atomic uint32_t proc_factor = 1;   /* processing rate: 1 the rate above, else this many times the source */
+static _Atomic uint32_t stage_rate;       /* what the effects' output is filtered down to: the wire's, or DSD's 8x stage */
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 #define NDSD 5   /* DSD64, 128, 256, 512, 1024 */
 static uint32_t rates[MAX_RATES], nrates, dsd_how[NDSD];  /* for the window, under mu */
@@ -52,6 +56,10 @@ static uint32_t rates[MAX_RATES], nrates, dsd_how[NDSD];  /* for the window, und
 /* sender thread */
 static uint32_t cur_in, cur_p, cur_kind, cur_bits;
 static int cur_filter = -1, cur_mod = -1, filter_ready;
+static uint32_t cur_q, cur_factor;   /* the processing rate the effects run at */
+static bae_rs rs_down;               /* processing rate -> the stage rate (a copy when they're equal) */
+static float down_stage[2 * (CHUNK + 64)];
+static uint32_t down_staged;
 static bae_rs rs, rs_b, rs2;   /* source -> effects' rate (with Sinc: rs to double, rs_b the rest); effects' rate -> 8x it, for DSD */
 static float stage[2 * (CHUNK + 64)];
 static uint32_t staged;
@@ -68,6 +76,8 @@ void bae_src_set_target(uint32_t hz) { atomic_store(&target, hz); }
 void bae_src_set_filter(int kind) { atomic_store(&filter_kind, kind == BAE_RS_LONG || kind == BAE_RS_MINIMUM || kind == BAE_RS_SINC ? kind : BAE_RS_LINEAR); }
 void bae_src_set_modulator(int kind) { atomic_store(&mod_kind, kind == BAE_SDM_PRECISION ? kind : BAE_SDM_STANDARD); }
 uint32_t bae_src_out_rate(void) { return atomic_load(&out_rate); }
+uint32_t bae_src_stage_rate(void) { return atomic_load(&stage_rate); }
+void bae_src_set_processing(uint32_t factor) { atomic_store(&proc_factor, factor == 2 || factor == 4 || factor == 8 || factor == 16 ? factor : 1); }
 void bae_src_out(uint32_t *kind, uint32_t *dsd) { *kind = atomic_load(&out_kind); *dsd = atomic_load(&out_dsd); }
 
 uint32_t bae_src_dac_rates(uint32_t *out, uint32_t max, uint32_t how[NDSD])
@@ -149,7 +159,7 @@ drv_format drv_get_format(void)
 }
 
 /* k frames (k <= CHUNK) of the source, upsampled to cur_p and through the effects, into wet. */
-static void effected(uint32_t r, uint32_t k, float *wet)
+static void at_processing_rate(uint32_t r, uint32_t k, float *wet)
 {
     static float in[2 * CHUNK], mid[2 * (2 * CHUNK + 4)];
     while (staged < k) {
@@ -166,6 +176,23 @@ static void effected(uint32_t r, uint32_t k, float *wet)
     bae_io_proc(0, NULL, &a, NULL, &b, NULL, io);
     staged -= k;
     memmove(stage, stage + 2 * k, (size_t)staged * 2 * sizeof(float));
+}
+
+/* k frames (k <= CHUNK) at the stage rate: through the effects at the processing rate, then filtered down. */
+static void effected(uint32_t r, uint32_t k, float *wet)
+{
+    if (rs_down.l == rs_down.m) { at_processing_rate(r, k, wet); return; }
+    static float q[2 * CHUNK];
+    while (down_staged < k) {
+        uint32_t n = (uint32_t)(((uint64_t)(k - down_staged) * rs_down.m + rs_down.l - 1) / rs_down.l);
+        if (!n) n = 1;
+        if (n > CHUNK) n = CHUNK;
+        at_processing_rate(r, n, q);
+        down_staged += bae_rs_run(&rs_down, q, n, down_stage + 2 * down_staged);
+    }
+    memcpy(wet, down_stage, (size_t)k * 2 * sizeof(float));
+    down_staged -= k;
+    memmove(down_stage, down_stage + 2 * k, (size_t)down_staged * 2 * sizeof(float));
 }
 
 /* One channel's bits for m samples at 8x the effects' rate (already through the sinc stage), from
@@ -240,28 +267,37 @@ void drv_read(eta_format w, uint8_t *out, uint32_t frames)
     else if (atomic_load(&plan_kind) == DOP && wire * 16 == atomic_load(&plan_bits)) kind = DOP, b = wire * 16;
     uint32_t p = kind == PCM ? (wire > r ? wire : r) : family(b) * 8;
     int fk = atomic_load(&filter_kind), mk = atomic_load(&mod_kind);
-    if (r != cur_in || p != cur_p || kind != cur_kind || b != cur_bits || fk != cur_filter || mk != cur_mod) {
-        cur_in = r; cur_p = p; cur_kind = kind; cur_bits = b; cur_filter = fk; cur_mod = mk; staged = 0; nbits = 0; marker = 0;
+    uint32_t pf = atomic_load(&proc_factor);
+    if (r != cur_in || p != cur_p || kind != cur_kind || b != cur_bits || fk != cur_filter || mk != cur_mod || pf != cur_factor) {
+        cur_in = r; cur_p = p; cur_kind = kind; cur_bits = b; cur_filter = fk; cur_mod = mk; cur_factor = pf;
+        staged = 0; nbits = 0; marker = 0; down_staged = 0;
+        /* the processing rate: pf times the source, never below the stage rate, at most 1.536 MHz (the DSP's limit) */
+        uint32_t f = pf;
+        while (f > 1 && (uint64_t)r * f > 1536000) f /= 2;
+        uint32_t q = r * f > p ? r * f : p;
+        cur_q = q;
+        bae_rs_init(&rs_down, q, p, BAE_RS_DOWN);   /* a copy when q == p */
         if (fk == BAE_RS_SINC) {   /* two stages: the long sinc for the first doubling, a short one after */
             uint32_t mid;
-            bae_rs_sinc_stages(r, p, &mid);
+            bae_rs_sinc_stages(r, q, &mid);
             bae_rs_init(&rs, r, mid, BAE_RS_SINC);
-            bae_rs_init(&rs_b, mid, p, BAE_RS_SINC_REST);
+            bae_rs_init(&rs_b, mid, q, BAE_RS_SINC_REST);
             filter_ready = 1;
         } else {
-            bae_rs_init(&rs_b, p, p, BAE_RS_LINEAR);   /* none: a copy */
-            filter_ready = bae_rs_init_fast(&rs, r, p, fk) != 0;   /* minimum phase: built in the background */
+            bae_rs_init(&rs_b, q, q, BAE_RS_LINEAR);   /* none: a copy */
+            filter_ready = bae_rs_init_fast(&rs, r, q, fk) != 0;   /* minimum phase: built in the background */
         }
         bae_rs_init(&rs2, p, kind == PCM ? p : p * 8, BAE_RS_DSD_STEP);
         bae_sdm_init(&sdm[0], mk, b); bae_sdm_init(&sdm[1], mk, b);
         prev[0] = prev[1] = 0;
         bae_ring_resync(&shm->ring);
-        bae_io_set_rate(io, p);   /* baed builds the effects for this rate */
-        atomic_store(&out_rate, p);
+        bae_io_set_rate(io, q);   /* baed builds the effects for the processing rate */
+        atomic_store(&out_rate, q);
+        atomic_store(&stage_rate, p);
         atomic_store(&out_kind, kind);
         atomic_store(&out_dsd, b ? b / family(b) : 0);
     }
-    if (!filter_ready && bae_rs_init_fast(&rs, r, p, fk) == 1) filter_ready = 1;   /* it's built: in from here */
+    if (!filter_ready && bae_rs_init_fast(&rs, r, cur_q, fk) == 1) filter_ready = 1;   /* it's built: in from here */
     if (kind == PCM) {
         while (frames) {
             uint32_t k = frames < CHUNK ? frames : CHUNK;

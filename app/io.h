@@ -22,6 +22,8 @@ void       bae_io_set_rate(bae_io *io, uint32_t fs);
 void       bae_io_set_on(bae_io *io, int on);               /* the Tone switch: fades wet in or out over 20 ms */
 /* New settings for the running builds, picked up at the next callback (bae_dsp_set: no rebuild, 30 ms glides). */
 void       bae_io_set_settings(bae_io *io, const bae_settings *s);
+/* For baed's status: settings the callback took, the DSP refused, and that arrived with no build to apply to. */
+void       bae_io_settings_counts(const bae_io *io, uint32_t out[3]);
 int        bae_io_faded_out(const bae_io *io);
 void       bae_io_read_stats(bae_io *io, bae_io_stats *out, int reset_max);
 OSStatus   bae_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const AudioBufferList *in, const AudioTimeStamp *in_time,
