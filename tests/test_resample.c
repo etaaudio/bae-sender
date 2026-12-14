@@ -5,6 +5,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 static double level(const float *x, int n, double f, double fs)
 {
@@ -13,10 +14,10 @@ static double level(const float *x, int n, double f, double fs)
     return 20 * log10(2 * sqrt(re * re + im * im) / n + 1e-12);
 }
 
-static void check(uint32_t in, uint32_t out, double tone)
+static void check(uint32_t in, uint32_t out, double tone, int kind, double image_max)
 {
     static bae_rs r;
-    assert(bae_rs_init(&r, in, out) == 0);
+    assert(bae_rs_init(&r, in, out, kind) == 0);
     int frames = (int)in / 2;   /* 0.5 s, in two calls: state carries over */
     float *x = malloc(sizeof(float) * 2 * frames), *y = malloc(sizeof(float) * 2 * ((size_t)frames * out / in + 4));
     for (int i = 0; i < frames; i++) x[2 * i] = x[2 * i + 1] = 0.5f * (float)sin(2 * M_PI * tone * i / in);
@@ -26,22 +27,72 @@ static void check(uint32_t in, uint32_t out, double tone)
     assert(n >= want - 1 && n <= want + 1);   /* the ratio is exact */
     int skip = (int)(out / 10), len = (int)(out / 10) * 3;   /* 0.1 s in, 0.3 s long */
     double pass = level(y + 2 * skip, len, tone, out), image = level(y + 2 * skip, len, in - tone, out);
-    printf("%u -> %u: %.0f Hz at %.2f dBFS, image at %.0f Hz %.1f dBFS\n", in, out, tone, pass, in - tone, image);
+    static const char *names[] = { "linear", "long", "minimum", "dsd step" };
+    printf("%-8s %u -> %u: %.0f Hz at %.2f dBFS, image at %.0f Hz %.1f dBFS\n", names[kind], in, out, tone, pass, in - tone, image);
     assert(fabs(pass - 20 * log10(0.5)) < 0.1);
-    assert(image < -85);
+    assert(image < image_max);
     bae_rs_free(&r);
     free(x); free(y);
 }
 
 int main(void)
 {
-    check(48000, 192000, 1000);
-    check(44100, 192000, 1000);    /* 640/147 */
-    check(44100, 48000, 1000);
-    check(48000, 768000, 1000);
-    check(44100, 192000, 20000);   /* top of the passband */
+    check(48000, 192000, 1000, BAE_RS_LINEAR, -85);
+    check(44100, 192000, 1000, BAE_RS_LINEAR, -85);    /* 640/147 */
+    check(44100, 48000, 1000, BAE_RS_LINEAR, -85);
+    check(48000, 768000, 1000, BAE_RS_LINEAR, -85);
+    check(44100, 192000, 20000, BAE_RS_LINEAR, -85);   /* top of the passband */
+    check(44100, 192000, 1000, BAE_RS_LONG, -110);
+    check(44100, 192000, 20000, BAE_RS_LONG, -100);
+    check(44100, 192000, 1000, BAE_RS_MINIMUM, -85);
+    check(44100, 192000, 20000, BAE_RS_MINIMUM, -85);
+    check(352800, 2822400, 1000, BAE_RS_DSD_STEP, -60);
     static bae_rs r;
-    assert(bae_rs_init(&r, 96000, 48000) == -1 && r.l == r.m);   /* never down: copies */
+    assert(bae_rs_init(&r, 96000, 48000, BAE_RS_LINEAR) == -1 && r.l == r.m);   /* never down: copies */
+
+    /* Sinc: the long first doubling, then the short rest; 21 kHz from 44.1 kHz stays flat, its image
+     * at 23.1 kHz is gone */
+    for (int t = 0; t < 2; t++) {
+        uint32_t in = 44100, out = 352800, mid, tone = t ? 21000 : 1000;
+        bae_rs_sinc_stages(in, out, &mid);
+        assert(mid == 88200);
+        static bae_rs a, b;
+        assert(bae_rs_init(&a, in, mid, BAE_RS_SINC) == 0 && bae_rs_init(&b, mid, out, BAE_RS_SINC_REST) == 0);
+        int frames = 44100;
+        float *x = malloc(sizeof(float) * 2 * frames), *y = malloc(sizeof(float) * 2 * frames * 2 + 64), *z = malloc(sizeof(float) * 2 * frames * 8 + 64);
+        for (int i = 0; i < frames; i++) x[2 * i] = x[2 * i + 1] = 0.5f * (float)sin(2 * M_PI * tone * i / in);
+        uint32_t n = bae_rs_run(&a, x, frames, y), n2 = bae_rs_run(&b, y, n, z);
+        assert(n2 >= 352799 && n2 <= 352801);
+        double pass = level(z + 2 * 35280, 35280 * 6, tone, out), image = level(z + 2 * 35280, 35280 * 6, in - tone, out);
+        printf("sinc     44100 -> 352800: %u Hz at %.2f dBFS, image at %u Hz %.1f dBFS\n", tone, pass, in - tone, image);
+        assert(fabs(pass - 20 * log10(0.5)) < 0.1 && image < (t ? -100 : -130));
+        bae_rs_free(&a); bae_rs_free(&b);
+        free(x); free(y); free(z);
+    }
+
+    /* minimum phase: the impulse response's peak comes early, no ringing before it; linear: in the middle */
+    double pre_linear = 0;
+    for (int kind = BAE_RS_LINEAR; kind <= BAE_RS_MINIMUM; kind += 2) {
+        assert(bae_rs_init(&r, 48000, 192000, kind) == 0);
+        static float x[2 * 400], y[2 * 1700];
+        x[0] = x[1] = 1;
+        uint32_t n = bae_rs_run(&r, x, 400, y), peak = 0;
+        for (uint32_t i = 0; i < n; i++) if (fabsf(y[2 * i]) > fabsf(y[2 * peak])) peak = i;
+        double pre = 0;
+        for (uint32_t i = 0; i + 4 < peak; i++) pre += (double)y[2 * i] * y[2 * i];
+        printf("%s phase: peak at %u of %u, energy before it %.1e\n", kind ? "minimum" : "linear", peak, 512u, pre);
+        if (kind == BAE_RS_MINIMUM) assert(peak < 40 && pre < pre_linear / 2);   /* its attack, not ringing */
+        else { assert(peak > 200); pre_linear = pre; }
+        bae_rs_free(&r);
+    }
+    /* the sender's way in: linear stands in, the minimum-phase one arrives from the background */
+    static bae_rs f;
+    assert(bae_rs_init_fast(&f, 44100, 96000, BAE_RS_MINIMUM) == 0 && f.taps == 128 && !f.shared);
+    float *keep = f.ph;
+    int got = 0;
+    for (int i = 0; i < 400 && !got; i++) { got = bae_rs_init_fast(&f, 44100, 96000, BAE_RS_MINIMUM) == 1; if (!got) { assert(f.ph == keep); usleep(10000); } }
+    assert(got && f.shared);
+    bae_rs_free(&f);
     puts("test_resample: ok");
     return 0;
 }
