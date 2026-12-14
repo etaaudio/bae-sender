@@ -27,7 +27,9 @@
 #include <unistd.h>
 #include <xpc/xpc.h>
 
+#ifndef STATE_DIR   /* tests point it elsewhere */
 #define STATE_DIR  "/Library/Application Support/BAE"
+#endif
 #define STATE_FILE STATE_DIR "/state"
 #define DEVICE_ID  STATE_DIR "/device_id"
 #define CHUNK      1024   /* largest block the sender hands the effects (source_bae.c) */
@@ -42,6 +44,16 @@ typedef struct {
     uint8_t proc;                /* processing rate: times the source; added later: 0 = off */
 } state;
 static state st;
+
+/* The same, from before B-Mode's notch: bae_settings was 260 bytes, so everything after it sat 12
+ * bytes earlier. load() reads these and carries them over. */
+typedef struct {
+    uint8_t s[260];
+    uint8_t tone;
+    char iface[32];
+    uint32_t out_hz;
+    uint8_t filter, modulator, proc;
+} state_v1;
 
 static bae_shm *shm;
 static size_t shm_size;
@@ -64,16 +76,24 @@ static void load(void)
     bae_settings_default(&st.s);
     st.tone = 1;
     FILE *f = fopen(STATE_FILE, "rb");
-    if (f) {
-        state t;
-        size_t got = fread(&t, 1, sizeof t, f);   /* a file from before out_hz is shorter: it stays 0 */
-        if (got >= offsetof(state, out_hz)) {
-            memset((char *)&t + got, 0, sizeof t - got);
-            st = t;
-            st.iface[sizeof st.iface - 1] = 0;
-        }
-        fclose(f);
+    if (!f) return;
+    uint8_t buf[sizeof(state) + 64];
+    size_t got = fread(buf, 1, sizeof buf, f);
+    fclose(f);
+    if (got >= sizeof(state)) {   /* this version's */
+        memcpy(&st, buf, sizeof st);
+    } else if (got >= offsetof(state_v1, out_hz) && got <= sizeof(state_v1)) {
+        /* an older one (shorter still from before out_hz, filter or proc: those stay 0). Its settings'
+         * last byte was padding, now `bell` (0: the shelf); the notch's other fields keep their defaults. */
+        state_v1 o = { 0 };
+        memcpy(&o, buf, got);
+        memcpy(&st.s, o.s, sizeof o.s);
+        st.tone = o.tone;
+        memcpy(st.iface, o.iface, sizeof st.iface);
+        st.out_hz = o.out_hz; st.filter = o.filter; st.modulator = o.modulator; st.proc = o.proc;
+        fprintf(stderr, "baed: settings from an older version carried over\n");
     }
+    st.iface[sizeof st.iface - 1] = 0;
 }
 
 /* A new build for the rate the effects run at (the driver's, times the output factor), or for a

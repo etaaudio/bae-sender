@@ -9,7 +9,7 @@
 #include <stdint.h>
 
 #define BAE_NAME_BYTES    161  /* 40 UTF-16 units of UTF-8, plus NUL */
-#define BAE_SETTINGS_SIZE 260
+#define BAE_SETTINGS_SIZE 272
 #define BAE_OS_AUTO       255  /* oversampling chosen by rate */
 
 enum { BAE_HARM_OFF = 0, BAE_HARM_TUBE = 1, BAE_HARM_CUSTOM = 2, BAE_HARM_SAT = 3 };
@@ -40,6 +40,10 @@ typedef struct {
     uint8_t guard;              /* 0 off, 1 limiter */
     uint8_t os;                 /* log2 oversampling 0..4 (1x..16x), or BAE_OS_AUTO; not in preset links */
     char    name[BAE_NAME_BYTES]; /* NUL-terminated UTF-8 */
+    uint8_t bell;               /* B-Mode's mode: 0 the shelf, 1 the notch (added in 0.2, after name) */
+    float   bell_hz;            /* 10..40000 */
+    float   bell_db;            /* -10..10 */
+    float   bell_q;             /* 0.1..20 */
 } bae_settings;
 
 _Static_assert(sizeof(bae_settings) == BAE_SETTINGS_SIZE, "bae_settings out of step with src/lib.rs");
