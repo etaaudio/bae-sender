@@ -38,6 +38,7 @@ app: ffi build/bae-player driver daemon
 	cp build/bae-player "$(APP)/Contents/MacOS/BAE Player"
 	cp -R build/BAE.driver "$(APP)/Contents/Resources/Install/"
 	cp build/baed daemon/com.etaaudio.baed.plist installer/install.sh installer/uninstall.sh "$(APP)/Contents/Resources/Install/"
+	date +%s > "$(APP)/Contents/Resources/Install/build"   # which parts are newer: BAE Player never installs older ones
 	codesign --force -s - "$(APP)"
 
 # baed: the effects (app/io.c, Rust DSP) and ETA's eta-send and protocol code (MIT, sender/eta_send.c

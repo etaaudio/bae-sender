@@ -80,9 +80,11 @@ static void load(void)
     uint8_t buf[sizeof(state) + 64];
     size_t got = fread(buf, 1, sizeof buf, f);
     fclose(f);
-    if (got >= sizeof(state)) {   /* this version's */
+    /* Only sizes this version knows: a file from a newer baed (a downgrade) would be read at the wrong
+     * places, so it's left alone and baed starts from its defaults. */
+    if (got == sizeof(state)) {   /* this version's */
         memcpy(&st, buf, sizeof st);
-    } else if (got >= offsetof(state_v1, out_hz) && got <= sizeof(state_v1)) {
+    } else if (got == 296 || got == 300 || got == sizeof(state_v1)) {   /* before out_hz, before filter, v1 */
         /* an older one (shorter still from before out_hz, filter or proc: those stay 0). Its settings'
          * last byte was padding, now `bell` (0: the shelf); the notch's other fields keep their defaults. */
         state_v1 o = { 0 };
@@ -92,6 +94,8 @@ static void load(void)
         memcpy(st.iface, o.iface, sizeof st.iface);
         st.out_hz = o.out_hz; st.filter = o.filter; st.modulator = o.modulator; st.proc = o.proc;
         fprintf(stderr, "baed: settings from an older version carried over\n");
+    } else {
+        fprintf(stderr, "baed: settings file of %zu bytes is from another version: starting from defaults\n", got);
     }
     st.iface[sizeof st.iface - 1] = 0;
 }

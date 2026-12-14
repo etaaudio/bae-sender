@@ -811,6 +811,8 @@ struct PlayerView: View {
         let (title, body): (String, String) = switch parts.state {
         case .notInApplications: ("Move BAE Player to Applications",
                                   "Drag it from the disk image to the Applications folder, then open it from there to finish installing.")
+        case .newerInstalled: ("A newer BAE is installed",
+                               "This copy of BAE Player is older than the BAE output and service on this Mac. Open the newer BAE Player, or download the latest, and delete this one.")
         case .outdated: ("Update BAE's driver and service",
                          "This BAE Player is newer than the BAE output on this Mac. Updating asks for your password; sound stops for a moment.")
         default: ("Install BAE's driver and service",
@@ -819,7 +821,7 @@ struct PlayerView: View {
         return VStack(alignment: .leading, spacing: 8) {
             Text(title).font(.system(size: 14, weight: .semibold))
             Text(body).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
-            if parts.state != .notInApplications {
+            if parts.state != .notInApplications && parts.state != .newerInstalled {
                 HStack(spacing: 10) {
                     Button(parts.state == .outdated ? "Update" : "Install") { parts.install() }
                         .buttonStyle(.borderedProminent).tint(.glow).disabled(parts.busy)
