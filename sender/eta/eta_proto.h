@@ -71,8 +71,11 @@ enum {
     ETA_TAG_OUTPUTS           = 0x1B,   /* revision 1.5: the receiver's playback devices (list) */
     ETA_TAG_OUTPUT_ID         = 0x1C,   /* revision 1.5: a device id, in SET */
     ETA_TAG_TAKEOVER          = 0x1D,   /* revision 1.7: empty; this OPEN may end another sender's stream (SPEC 11) */
+    ETA_TAG_HOST_ID           = 0x1E,   /* revision 1.8: 16 bytes, the same for every sender on one computer (SPEC 11.3) */
+    ETA_TAG_PAIR_ID           = 0x1F,   /* revision 1.8: in SET, the DEVICE_ID of a waiting sender to pair */
     ETA_TAG_ERROR_CODE        = 0x20,
     ETA_TAG_ERROR_TEXT        = 0x21,
+    ETA_TAG_WAITING           = 0x22,   /* revision 1.8: in CAPS, a sender waiting to pair: DEVICE_ID (16), name length (1), name */
 };
 
 /* Receiver states carried in STATE (SPEC 6.3). */
@@ -165,6 +168,9 @@ int eta_tlv_join(const uint8_t *buf, size_t len, uint8_t tag, uint8_t *out, size
 #define ETA_DEVID_LEN 16
 /* DEVICE_ID as 32 lowercase hex digits plus NUL (the DNS-SD TXT `id`, SPEC 2.6). */
 void eta_devid_hex(const uint8_t id[ETA_DEVID_LEN], char out[2 * ETA_DEVID_LEN + 1]);
+/* Revision 1.8 HOST_ID: 16 bytes derived from this computer's own id (macOS hardware UUID, Linux
+ * /etc/machine-id), the same for every sender on it. 0, or -1 when there is none (then send no HOST_ID). */
+int  eta_host_id(uint8_t out[ETA_DEVID_LEN]);
 
 /* Whole-packet check for the receive path. len is the bytes received, which
  * may include Ethernet padding (SPEC 2.3). bytes_per_frame is the current

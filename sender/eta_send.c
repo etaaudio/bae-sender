@@ -239,6 +239,8 @@ static void send_hello(const net_addr *dst)
     ADD(ETA_TAG_VERSIONS, &v, 1);
     ADD(ETA_TAG_NAME, name, (uint8_t)strlen(name));
     if (s.have_my_id) ADD(ETA_TAG_DEVICE_ID, s.my_id, ETA_DEVID_LEN);
+    uint8_t host[ETA_DEVID_LEN];
+    if (eta_host_id(host) == 0) ADD(ETA_TAG_HOST_ID, host, ETA_DEVID_LEN);   /* ETA revision 1.8: next to ETA on this Mac, BAE pairs by itself */
     send_ctrl(dst);
 }
 

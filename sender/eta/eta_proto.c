@@ -171,3 +171,40 @@ void eta_devid_hex(const uint8_t id[ETA_DEVID_LEN], char out[2 * ETA_DEVID_LEN +
     for (int i = 0; i < ETA_DEVID_LEN; i++) { out[2 * i] = hx[id[i] >> 4]; out[2 * i + 1] = hx[id[i] & 15]; }
     out[2 * ETA_DEVID_LEN] = 0;
 }
+
+#if defined(__APPLE__)
+#include <unistd.h>   /* gethostuuid */
+#elif defined(__linux__)
+#include <stdio.h>
+#endif
+
+/* ponytail: FNV-1a, not a cryptographic hash. The id only has to be the same for every sender on one
+ * computer and not show the raw machine id on the wire; like DEVICE_ID it is not authentication (SPEC 14). */
+int eta_host_id(uint8_t out[ETA_DEVID_LEN])
+{
+    char src[64] = "eta-host:";
+    size_t n = strlen(src);
+#if defined(__APPLE__)
+    uint8_t u[16];
+    struct timespec w = { 1, 0 };
+    if (gethostuuid(u, &w)) return -1;
+    memcpy(src + n, u, 16);
+    n += 16;
+#elif defined(__linux__)
+    FILE *f = fopen("/etc/machine-id", "r");
+    if (!f) return -1;
+    size_t k = fread(src + n, 1, 32, f);
+    fclose(f);
+    if (k < 32) return -1;
+    n += k;
+#else
+    (void)n;
+    return -1;
+#endif
+    for (int half = 0; half < 2; half++) {
+        uint64_t x = half ? 0x84222325cbf29ce4ull : 0xcbf29ce484222325ull;
+        for (size_t i = 0; i < n; i++) x = (x ^ (uint8_t)src[i]) * 0x100000001b3ull;
+        for (int i = 0; i < 8; i++) out[half * 8 + i] = (uint8_t)(x >> (8 * i));
+    }
+    return 0;
+}
