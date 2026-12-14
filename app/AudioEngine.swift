@@ -107,6 +107,14 @@ final class AudioEngine: ObservableObject {
     @Published var outTarget: Int = UserDefaults.standard.object(forKey: "outTarget") as? Int ?? 0 {
         didSet { UserDefaults.standard.set(outTarget, forKey: "outTarget"); sendOutTarget() }
     }
+    /// Upsampling filter: 0 linear phase, 1 long linear phase, 2 minimum phase.
+    @Published var filter: Int = UserDefaults.standard.object(forKey: "filter") as? Int ?? 0 {
+        didSet { UserDefaults.standard.set(filter, forKey: "filter"); sendKind("filter", filter) }
+    }
+    /// DSD modulator: 0 standard (5th order), 1 precision (7th order).
+    @Published var modulator: Int = UserDefaults.standard.object(forKey: "modulator") as? Int ?? 0 {
+        didSet { UserDefaults.standard.set(modulator, forKey: "modulator"); sendKind("modulator", modulator) }
+    }
     /// The rates the receiver's DAC takes (its ALSA device, through the receiver's CAPS).
     @Published private(set) var dacRates: [Int] = []
     /// How the DAC takes DSD64 to DSD1024: 0 not at all, 1 native, 2 DoP.
@@ -145,6 +153,7 @@ final class AudioEngine: ObservableObject {
     }
 
     private func sendIface() { let i = iface; send("iface") { xpc_dictionary_set_string($0, "iface", i) } }
+    private func sendKind(_ type: String, _ k: Int) { send(type) { xpc_dictionary_set_uint64($0, "kind", UInt64(k)) } }
     private func sendOutTarget() { let hz = UInt64(outTarget); send("out_rate") { xpc_dictionary_set_uint64($0, "hz", hz) } }
 
     /// New settings reach the running effects in baed at their next block (no rebuild), as in the VST.
@@ -172,7 +181,7 @@ final class AudioEngine: ObservableObject {
             pushed = false   // baed comes back with what it saved; BAE Player's may be newer
             return
         }
-        if !pushed { pushed = true; apply(settings); setTone(toneOn); sendIface(); sendOutTarget() }
+        if !pushed { pushed = true; apply(settings); setTone(toneOn); sendIface(); sendOutTarget(); sendKind("filter", filter); sendKind("modulator", modulator) }
         activeIface = j["active_iface"] as? String ?? ""
         outRate = (j["out_rate"] as? NSNumber)?.doubleValue ?? 0
         dacRates = (j["dac_rates"] as? [NSNumber])?.map(\.intValue) ?? []
