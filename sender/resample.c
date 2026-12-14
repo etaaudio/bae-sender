@@ -73,19 +73,22 @@ int bae_rs_init(bae_rs *r, uint32_t in, uint32_t out, int kind)
 {
     bae_rs_free(r);
     r->l = r->m = 1;
-    if (!in || out <= in) return out < in ? -1 : 0;
-    /* taps a phase; passband and stopband edges, as fractions of the input rate; Kaiser beta */
+    bool down = kind == BAE_RS_DOWN && out < in;
+    if (!in || out == in || (out < in && !down)) return out < in ? -1 : 0;
+    /* taps a phase; passband and stopband edges, as fractions of the lower of the two rates; Kaiser beta */
     uint32_t taps = 128;
     double pass = 0.455, stop = 0.5, beta = 9.0;
     if (kind == BAE_RS_LONG) taps = 512, pass = 0.48, beta = 12.0;
     if (kind == BAE_RS_DSD_STEP) taps = 16, pass = 0.30, beta = 7.0;
     if (kind == BAE_RS_SINC) taps = 1024, pass = 0.49, beta = 14.0;
     if (kind == BAE_RS_SINC_REST) taps = 32, pass = 0.25, stop = 0.75, beta = 9.0;
+    double below = 1;   /* down: the filter's edges sit at the output's rate, in/out times longer to stay as steep */
+    if (down) { below = (double)out / in; taps = (uint32_t)(128 * ceil((double)in / out)); }
     uint32_t g = gcd(in, out), l = out / g, m = in / g, len = l * taps;
     double *h = malloc(sizeof(double) * len);
     float *ph = malloc(sizeof(float) * len), *hist = calloc(4 * taps, sizeof(float));
     if (!h || !ph || !hist) { free(h); free(ph); free(hist); return -1; }
-    double fc = (pass + stop) / 2 / l;   /* cycles per sample at l * in: the middle of the transition band */
+    double fc = (pass + stop) / 2 * below / l;   /* cycles per sample at l * in: the middle of the transition band */
     double mid = (len - 1) / 2.0, i0b = bessel_i0(beta);
     for (uint32_t i = 0; i < len; i++) {
         double t = i - mid, x = t / mid;

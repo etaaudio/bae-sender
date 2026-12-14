@@ -111,6 +111,11 @@ final class AudioEngine: ObservableObject {
     @Published var filter: Int = UserDefaults.standard.object(forKey: "filter") as? Int ?? 0 {
         didSet { UserDefaults.standard.set(filter, forKey: "filter"); sendKind("filter", filter) }
     }
+    /// Processing rate: the whole Tone chain at 1 (the output's rate), 2, 4, 8 or 16 times the source.
+    @Published var processing: Int = UserDefaults.standard.object(forKey: "processing") as? Int ?? 1 {
+        didSet { UserDefaults.standard.set(processing, forKey: "processing"); sendKind("proc", processing) }
+    }
+    @Published private(set) var stageRate: Float64 = 0
     /// DSD modulator: 0 standard (5th order), 1 precision (7th order).
     @Published var modulator: Int = UserDefaults.standard.object(forKey: "modulator") as? Int ?? 0 {
         didSet { UserDefaults.standard.set(modulator, forKey: "modulator"); sendKind("modulator", modulator) }
@@ -181,9 +186,10 @@ final class AudioEngine: ObservableObject {
             pushed = false   // baed comes back with what it saved; BAE Player's may be newer
             return
         }
-        if !pushed { pushed = true; apply(settings); setTone(toneOn); sendIface(); sendOutTarget(); sendKind("filter", filter); sendKind("modulator", modulator) }
+        if !pushed { pushed = true; apply(settings); setTone(toneOn); sendIface(); sendOutTarget(); sendKind("filter", filter); sendKind("modulator", modulator); sendKind("proc", processing) }
         activeIface = j["active_iface"] as? String ?? ""
         outRate = (j["out_rate"] as? NSNumber)?.doubleValue ?? 0
+        stageRate = (j["stage_rate"] as? NSNumber)?.doubleValue ?? 0
         dacRates = (j["dac_rates"] as? [NSNumber])?.map(\.intValue) ?? []
         dsdHow = (j["dsd"] as? [NSNumber])?.map(\.intValue) ?? [0, 0, 0, 0, 0]
         outKind = (j["out_kind"] as? NSNumber)?.intValue ?? 0

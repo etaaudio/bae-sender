@@ -50,6 +50,28 @@ int main(void)
     static bae_rs r;
     assert(bae_rs_init(&r, 96000, 48000, BAE_RS_LINEAR) == -1 && r.l == r.m);   /* never down: copies */
 
+    /* down, only with BAE_RS_DOWN: a tone keeps its level; one above the output's Nyquist is gone
+     * (it would fold to out - f) */
+    struct { uint32_t in, out; double tone, high; } dn[] = { { 705600, 352800, 1000, 250000 }, { 768000, 48000, 1000, 30000 }, { 1411200, 352800, 20000, 300000 } };
+    for (int k = 0; k < 3; k++) {
+        static bae_rs d;
+        assert(bae_rs_init(&d, dn[k].in, dn[k].out, BAE_RS_DOWN) == 0);
+        int frames = (int)dn[k].in / 4;
+        float *x = malloc(sizeof(float) * 2 * frames), *y = malloc(sizeof(float) * 2 * (frames + 8));
+        for (int pass = 0; pass < 2; pass++) {
+            double f = pass ? dn[k].high : dn[k].tone;
+            for (int i = 0; i < frames; i++) x[2 * i] = x[2 * i + 1] = 0.5f * (float)sin(2 * M_PI * f * i / dn[k].in);
+            bae_rs_free(&d); assert(bae_rs_init(&d, dn[k].in, dn[k].out, BAE_RS_DOWN) == 0);
+            uint32_t n = bae_rs_run(&d, x, frames, y);
+            assert(n >= (uint32_t)((uint64_t)frames * dn[k].out / dn[k].in) - 1);
+            int skip = (int)dn[k].out / 50, len = (int)dn[k].out / 10;
+            double at = pass ? dn[k].out - f : f, lv = level(y + 2 * skip, len, at, dn[k].out);
+            printf("down     %u -> %u: %.0f Hz %s %.2f dBFS\n", dn[k].in, dn[k].out, f, pass ? "folds to" : "at", lv);
+            if (pass) assert(lv < -85); else assert(fabs(lv - 20 * log10(0.5)) < 0.1);
+        }
+        bae_rs_free(&d); free(x); free(y);
+    }
+
     /* Sinc: the long first doubling, then the short rest; 21 kHz from 44.1 kHz stays flat, its image
      * at 23.1 kHz is gone */
     for (int t = 0; t < 2; t++) {
