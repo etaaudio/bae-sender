@@ -6,6 +6,7 @@
  * give eta-tui comes here instead, for BAE Player's window. */
 #include "sender.h"
 #include "status.h"
+#include <SystemConfiguration/SystemConfiguration.h>
 #include <pthread.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -20,6 +21,21 @@ static char status_json[4096], iface[64], idfile[1024];
 static pthread_t thread;
 static _Atomic int running, stopping, unpair_asked;
 static _Atomic uint32_t rx_buffer_asked;
+
+/* The name the receiver lists this sender by (HELLO's NAME): "BAE on <Computer Name>", the Mac's own
+ * name from System Settings > General > Sharing, so its pairing list tells BAE from the Mac's ETA
+ * ("ETA on ..."). Cut at a character boundary to the 63 bytes the receiver keeps. */
+void bae_sender_name(char *out, size_t cap)
+{
+    char host[256] = "";
+    CFStringRef cn = SCDynamicStoreCopyComputerName(NULL, NULL);
+    if (!cn || !CFStringGetCString(cn, host, sizeof host, kCFStringEncodingUTF8)) gethostname(host, sizeof host - 1);
+    if (cn) CFRelease(cn);
+    size_t n = (size_t)snprintf(out, cap, "BAE on %s", host[0] ? host : "this Mac");
+    if (n >= cap) n = cap - 1;
+    while (n > 0 && ((unsigned char)out[n] & 0xC0) == 0x80) n--;   /* not inside a UTF-8 character */
+    out[n] = 0;
+}
 
 /* ---- status.h, for eta_send.c ---- */
 const char *status_default_path(void) { return ""; }

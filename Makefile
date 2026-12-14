@@ -54,7 +54,7 @@ build/obj/%.o: %.c sender/*.h sender/eta/*.h app/*.h shared/*.h
 	$(CC) $(CFLAGS) -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender -Isender/eta -Iapp -c $< -o $@
 
 build/baed: $(DAEMON_OBJ) $(RLIB)
-	$(CC) $(DAEMON_OBJ) $(RLIB) -framework CoreAudio -o $@
+	$(CC) $(DAEMON_OBJ) $(RLIB) -framework CoreAudio -framework SystemConfiguration -framework CoreFoundation -o $@
 	codesign --force -s - $@
 
 # BAE Player is only the window: io.c for the harmonics readout and preset names, no audio.
@@ -101,7 +101,7 @@ check: $(RLIB)
 		tests/test_dsd.c sender/dsd.c -o build/test_dsd
 	build/test_dsd
 	$(CC) -std=c11 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender -Isender/eta -Iapp \
-		tests/test_state.c $(filter-out build/obj/baed.o,$(DAEMON_OBJ)) $(RLIB) -framework CoreAudio -o build/test_state
+		tests/test_state.c $(filter-out build/obj/baed.o,$(DAEMON_OBJ)) $(RLIB) -framework CoreAudio -framework SystemConfiguration -framework CoreFoundation -o build/test_state
 	build/test_state
 
 lint:

@@ -228,6 +228,9 @@ static void send_hello(const net_addr *dst)
     char name[64] = { 0 };
 #ifdef _WIN32
     if (plat_hostname(name, sizeof name - 1)) strcpy(name, "eta-send");
+#elif defined(__APPLE__)
+    void bae_sender_name(char *out, size_t cap);
+    bae_sender_name(name, sizeof name);   /* eta-bae: "BAE on <Computer Name>", told apart from the Mac's ETA */
 #else
     if (gethostname(name, sizeof name - 1)) strcpy(name, "eta-send");
 #endif
