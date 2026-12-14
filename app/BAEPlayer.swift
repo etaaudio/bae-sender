@@ -668,6 +668,7 @@ struct Stage: View {
 struct PlayerView: View {
     @ObservedObject var m: Model
     @ObservedObject var engine: AudioEngine
+    @ObservedObject var parts: SystemParts
     @State private var presetName = ""
     @State private var pasted = ""
     @State private var showPresets = false
@@ -680,6 +681,7 @@ struct PlayerView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                if parts.state != .ok { installCard.padding(.bottom, 12) }
                 toneTile
                     .animation(.easeInOut(duration: 0.25), value: m.toneOn)
                 path.padding(.top, 12)
@@ -694,6 +696,7 @@ struct PlayerView: View {
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: m.xfOn)
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: toneOpen)
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in parts.refresh() }
         .frame(minWidth: 560, idealWidth: 560, maxWidth: 640, minHeight: 760, idealHeight: 900)
         .background(Color.paper)
         .foregroundStyle(Color.ink)
@@ -702,6 +705,35 @@ struct PlayerView: View {
             Button("Cancel", role: .cancel) {}
             Button("Turn off") { warnedLevel = true; m.toneOn = false }
         } message: { Text("Playback may get up to 14 dB louder: B-Mode lowers the level to make room for the bass. Turn your amp down first.") }
+    }
+
+    /// BAE's driver and service: install them (first launch), update them (a new BAE Player), or move
+    /// the app to Applications first (opened from the DMG).
+    private var installCard: some View {
+        let (title, body): (String, String) = switch parts.state {
+        case .notInApplications: ("Move BAE Player to Applications",
+                                  "Drag it from the disk image to the Applications folder, then open it from there to finish installing.")
+        case .outdated: ("Update BAE's driver and service",
+                         "This BAE Player is newer than the BAE output on this Mac. Updating asks for your password; sound stops for a moment.")
+        default: ("Install BAE's driver and service",
+                  "BAE Player adds the BAE output to Sound settings and starts BAE's background service. It asks for your password once; sound stops for a moment.")
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.system(size: 14, weight: .semibold))
+            Text(body).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
+            if parts.state != .notInApplications {
+                HStack(spacing: 10) {
+                    Button(parts.state == .outdated ? "Update" : "Install") { parts.install() }
+                        .buttonStyle(.borderedProminent).tint(.glow).disabled(parts.busy)
+                    if parts.busy { ProgressView().controlSize(.small) }
+                }.padding(.top, 2)
+            }
+            if let e = parts.error { Text(e).font(.system(size: 12)).foregroundStyle(Color.alarm) }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.glow.opacity(0.12)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.glow.opacity(0.5)))
     }
 
     private var tileColor: Color {
@@ -904,7 +936,7 @@ struct PlayerView: View {
         switch engine.state {
         case .playing: return "Playing through BAE" + (engine.guardDB > 0.05 ? " · peak guard holding back \(String(format: "%.1f", engine.guardDB)) dB" : "")
         case .idle: return "Waiting for apps to play to BAE"
-        case .paused(.noService): return "baed, BAE's sender, isn't running. Install eta-bae (make install)."
+        case .paused(.noService): return parts.state == .ok ? "BAE's background service isn't running. Restart the Mac, or use Update above if it appears." : "BAE's background service isn't installed yet: see above."
         case .paused(.noDriver): return "The BAE device hasn't connected to baed. Reinstall eta-bae (make install)."
         default: return "Audio engine: " + stateText
         }
@@ -1130,12 +1162,18 @@ struct BAEPlayerApp: App {
         AppDelegate.model = m
         return m
     }()
+    @StateObject private var parts = SystemParts()
 
     var body: some Scene {
         Window("BAE Player", id: "main") {
-            PlayerView(m: m, engine: m.engine)
+            PlayerView(m: m, engine: m.engine, parts: parts)
         }
         .windowResizability(.contentSize)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Uninstall BAE…") { parts.uninstall() }.disabled(parts.busy)
+            }
+        }
         MenuBarExtra {
             MenuContent(m: m, engine: m.engine)
         } label: {
