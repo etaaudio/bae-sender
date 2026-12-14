@@ -1,2 +1,4 @@
 build/
 bae-ffi/target/
+dist/
+.DS_Store

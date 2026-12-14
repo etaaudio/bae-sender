@@ -20,6 +20,8 @@ void bae_sender_set_rx_buffer(uint32_t ms);
 void bae_src_init(bae_shm *shm, bae_io *io);
 /* output: 0 the source's rate, 1 the DAC's highest PCM, 64/128/256 DSD, else PCM at most this many Hz */
 void bae_src_set_target(uint32_t hz);
+void bae_src_set_filter(int kind);      /* upsampling filter: 0 linear phase, 1 long linear phase, 2 minimum phase */
+void bae_src_set_modulator(int kind);   /* DSD: 0 standard (5th order), 1 precision (7th order) */
 uint32_t bae_src_out_rate(void);        /* the rate the effects run at; 0 before sound */
 void bae_src_out(uint32_t *kind, uint32_t *dsd);   /* kind 0 PCM, 1 native DSD, 2 DoP; dsd 64/128/256 or 0 */
 /* the DAC's PCM rates, and how it takes DSD64 to DSD1024 (0 not, 1 native, 2 DoP), from the receiver */
