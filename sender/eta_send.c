@@ -349,11 +349,18 @@ static void heard(uint64_t now)
     s.last_sound = now;
 }
 
+#ifdef __APPLE__
+/* eta-bae: whether the audio apps played was silent, judged before BAE's effects and DSD: a DSD
+ * stream is never all zero bytes, even for silence. p and n are the block drv_read just made. */
+bool bae_src_heard(void);
+static bool has_sound(const uint8_t *p, size_t n) { (void)p; (void)n; return bae_src_heard(); }
+#else
 static bool has_sound(const uint8_t *p, size_t n)
 {
     for (size_t i = 0; i < n; i++) if (p[i]) return true;
     return false;
 }
+#endif
 
 /* Between streams: read what the source played since the last call and note any sound.
  * ponytail: reads (and so drops) it; the stream that opens starts at the source's present anyway. */
@@ -1147,6 +1154,34 @@ static uint64_t open_wav(FILE *f)
         }
     }
     quit(1, "not a usable WAV (no fmt or data chunk)");
+}
+
+/* eta-bae: for BAE's output upsampling (source_bae.c): the rate on the wire, and whether the
+ * receiver's DAC takes a rate (false until its CAPS arrive). */
+uint32_t eta_send_rate(void) { return cfg.rate; }
+bool eta_send_rate_ok(uint32_t rate) { return s.caps.n && eta_choose_wire(ETA_PHYS_F32, rate, &s.caps) != 0; }
+/* eta-bae: the receiver's whole format list (its last CAPS), for BAE's DSD and DoP choices. */
+uint32_t eta_send_caps(eta_cap_entry *out, uint32_t max)
+{
+    uint32_t n = s.caps.n < max ? s.caps.n : max;
+    memcpy(out, s.caps.e, n * sizeof *out);
+    return n;
+}
+/* eta-bae: the rates the receiver's DAC takes for BAE's float audio, lowest first (none before CAPS). */
+uint32_t eta_send_dac_rates(uint32_t *out, uint32_t max)
+{
+    uint32_t n = 0;
+    for (uint32_t i = 0; i < s.caps.n; i++) {
+        uint32_t r = s.caps.e[i].rate, k = 0;
+        if (!eta_choose_wire(ETA_PHYS_F32, r, &s.caps)) continue;
+        while (k < n && out[k] < r) k++;
+        if (k < n && out[k] == r) continue;
+        if (n == max) continue;
+        memmove(out + k + 1, out + k, (n - k) * sizeof *out);
+        out[k] = r;
+        n++;
+    }
+    return n;
 }
 
 /* eta-bae: asks the running sender to close its stream and return. */

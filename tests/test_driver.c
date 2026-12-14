@@ -1,6 +1,9 @@
 /* BAE driver checks without coreaudiod: properties, rate changes, the clock. SPDX-License-Identifier: MPL-2.0
  * Run: make check (built with the address and undefined-behaviour sanitizers). */
+#include "bae_shm.h"
 #include <CoreAudio/AudioServerPlugIn.h>
+#include <stdlib.h>
+void bae_driver_test_attach(bae_shm *s);
 #include <assert.h>
 #include <mach/mach_time.h>
 #include <stdio.h>
@@ -76,26 +79,26 @@ int main(void)
     mach_timebase_info_data_t tb; mach_timebase_info(&tb);
     double secs = (double)(h1 - h0) * tb.numer / tb.denom / 1e9, rate = (s1 - s0) / secs;
     assert(rate > 95990 && rate < 96010);
-    /* The clock follows 'bppb': +1000 ppm runs 1000 ppm fast. */
-    a = addr('bppb');
-    assert((*d)->IsPropertySettable(d, 2, 0, &a, &settable) == 0 && settable);
-    SInt64 ppb = 1000000;
-    CFNumberRef n = CFNumberCreate(NULL, kCFNumberSInt64Type, &ppb);
-    assert((*d)->SetPropertyData(d, 2, 0, &a, 0, NULL, sizeof n, &n) == 0);
-    CFRelease(n);
-    CFNumberRef got = NULL;
-    assert((*d)->GetPropertyData(d, 2, 0, &a, 0, NULL, sizeof got, &size, &got) == 0 && got);
-    SInt64 back = 0; CFNumberGetValue(got, kCFNumberSInt64Type, &back); CFRelease(got);
-    assert(back == 1000000);
+    /* Attached to baed's memory: the device says its rate and that IO runs, WriteMix fills the ring,
+     * and the clock follows ppb: +1000 ppm runs 1000 ppm fast. */
+    bae_shm *shm = calloc(1, sizeof *shm);
+    shm->magic = BAE_SHM_MAGIC; shm->version = BAE_SHM_VERSION;
+    bae_driver_test_attach(shm);
+    assert(atomic_load(&shm->rate) == 96000 && atomic_load(&shm->running) == 1);
+    float mix[2 * 64];
+    for (int i = 0; i < 128; i++) mix[i] = (float)i;
+    assert((*d)->DoIOOperation(d, 2, 3, 1, kAudioServerPlugInIOOperationWriteMix, 64, &(AudioServerPlugInIOCycleInfo){ 0 }, mix, NULL) == 0);
+    assert(atomic_load(&shm->ring.wpos) == 64 && shm->ring.buf[127] == 127.0f);
+    atomic_store(&shm->ppb, 1000000);
     (*d)->StopIO(d, 2, 1);
+    assert(atomic_load(&shm->running) == 0);
     assert((*d)->StartIO(d, 2, 1) == 0);
     (*d)->GetZeroTimeStamp(d, 2, 1, &s0, &h0, &seed);
     usleep(1200000);
     (*d)->GetZeroTimeStamp(d, 2, 1, &s1, &h1, &seed);
     secs = (double)(h1 - h0) * tb.numer / tb.denom / 1e9; rate = (s1 - s0) / secs;
     assert(rate > 96060 && rate < 96130);   /* 96 kHz + 1000 ppm = 96,096 */
-    ppb = 0; n = CFNumberCreate(NULL, kCFNumberSInt64Type, &ppb);
-    (*d)->SetPropertyData(d, 2, 0, &a, 0, NULL, sizeof n, &n); CFRelease(n);
+    atomic_store(&shm->ppb, 0);
 
     a = addr(kAudioDevicePropertyDeviceIsRunning);
     UInt32 running = 0;

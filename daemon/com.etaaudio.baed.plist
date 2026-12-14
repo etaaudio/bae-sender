@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- baed, BAE's sender daemon. Installed to /Library/LaunchDaemons/ (root:wheel 0644) by make install. -->
+<plist version="1.0">
+<dict>
+    <key>Label</key>
+    <string>com.etaaudio.baed</string>
+    <key>Program</key>
+    <string>/Library/Application Support/BAE/baed</string>
+    <key>UserName</key>
+    <string>nobody</string>
+    <key>MachServices</key>
+    <dict>
+        <key>com.etaaudio.baed</key>
+        <true/>
+        <key>com.etaaudio.baed.app</key>
+        <true/>
+    </dict>
+    <key>KeepAlive</key>
+    <true/>
+    <key>RunAtLoad</key>
+    <true/>
+    <key>ProcessType</key>
+    <string>Interactive</string>
+    <key>AssociatedBundleIdentifiers</key>
+    <array>
+        <string>com.etaaudio.bae.driver</string>
+        <string>com.etaaudio.bae-player</string>
+    </array>
+    <!-- development: drop before release -->
+    <key>StandardErrorPath</key>
+    <string>/Library/Logs/BAE/baed.log</string>
+</dict>
+</plist>

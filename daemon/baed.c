@@ -1,0 +1,325 @@
+/* baed: BAE's sender daemon. SPDX-License-Identifier: MPL-2.0
+ *
+ * The BAE driver hands what apps play to BAE to baed through shared memory, as ETA's driver does to
+ * etad; baed runs BAE's effects and sends the result to the receiver as its own ETA sender
+ * (sender/). No process tap, so nobody is asked to allow "record system audio".
+ * BAE Player is only the window: it sends settings over XPC (com.etaaudio.baed.app) and reads status.
+ * baed keeps the last settings, so BAE sounds the same with BAE Player closed and after a restart.
+ * Runs as nobody from /Library/LaunchDaemons/com.etaaudio.baed.plist. Design: docs/designs/eta-bae.md,
+ * revision 6. */
+#include "bae_shm.h"
+#include "io.h"
+#include "sender.h"
+#include <dispatch/dispatch.h>
+#include <ifaddrs.h>
+#include <membership.h>
+#include <net/if.h>
+#include <net/if_media.h>
+#include <netinet/in.h>
+#include <sys/ioctl.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <stddef.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <xpc/xpc.h>
+
+#define STATE_DIR  "/Library/Application Support/BAE"
+#define STATE_FILE STATE_DIR "/state"
+#define DEVICE_ID  STATE_DIR "/device_id"
+#define CHUNK      1024   /* largest block the sender hands the effects (source_bae.c) */
+
+/* What baed keeps between runs. */
+typedef struct {
+    bae_settings s;
+    uint8_t tone;
+    char iface[32];
+    uint32_t out_hz;   /* output rate: 0 the source's, 1 the DAC's highest, else at most this; added later */
+} state;
+static state st;
+
+static bae_shm *shm;
+static size_t shm_size;
+static bae_io *io;
+static uint32_t built_rate, built_os = 0xffffffff;
+static int attaches;
+static dispatch_queue_t mq;   /* everything but the sender's thread and the effects */
+static char cur[32];          /* the interface the sender runs on: st.iface, or automatic's pick */
+
+static void save(void)
+{
+    FILE *f = fopen(STATE_FILE ".tmp", "wb");
+    if (!f) { perror(STATE_FILE); return; }
+    int ok = fwrite(&st, sizeof st, 1, f) == 1;
+    if (fclose(f) || !ok || rename(STATE_FILE ".tmp", STATE_FILE)) perror(STATE_FILE);
+}
+
+static void load(void)
+{
+    bae_settings_default(&st.s);
+    st.tone = 1;
+    FILE *f = fopen(STATE_FILE, "rb");
+    if (f) {
+        state t;
+        size_t got = fread(&t, 1, sizeof t, f);   /* a file from before out_hz is shorter: it stays 0 */
+        if (got >= offsetof(state, out_hz)) {
+            memset((char *)&t + got, 0, sizeof t - got);
+            st = t;
+            st.iface[sizeof st.iface - 1] = 0;
+        }
+        fclose(f);
+    }
+}
+
+/* A new build for the rate the effects run at (the driver's, times the output factor), or for a
+ * new oversampling (the only setting that needs one). */
+static void rebuild_if_needed(void)
+{
+    uint32_t r = bae_src_out_rate();
+    if (!r) r = atomic_load(&shm->rate);
+    if (!r) r = 48000;
+    if (r == built_rate && st.s.os == built_os) return;
+    bae_io_set_rate(io, r);
+    bae_build *b = bae_build_new((float)r, &st.s);
+    if (!b) { fprintf(stderr, "baed: settings rejected; effects off until new ones come\n"); return; }
+    if ((b = bae_io_publish(io, b))) bae_build_free(b);
+    built_rate = r;
+    built_os = st.s.os;
+}
+
+static void start_on(const char *i)
+{
+    bae_sender_stop();
+    snprintf(cur, sizeof cur, "%s", i);
+    if (cur[0]) { fprintf(stderr, "baed: sending on %s\n", cur); bae_sender_start(cur, DEVICE_ID); }
+}
+
+/* ---- automatic network (st.iface "auto"), like ETA's interface_mode auto ---- */
+
+static bool is_wifi(const char *name)
+{
+    int fd = socket(AF_INET, SOCK_DGRAM, 0);
+    if (fd < 0) return false;
+    struct ifmediareq m = { 0 };
+    snprintf(m.ifm_name, sizeof m.ifm_name, "%s", name);
+    bool w = ioctl(fd, SIOCGIFMEDIA, &m) == 0 && IFM_TYPE(m.ifm_current) == IFM_IEEE80211;
+    close(fd);
+    return w;
+}
+
+/* Ethernet and Wi-Fi interfaces that are up with an IPv6 link-local address, wired first. */
+static int candidates(char out[][32], int max)
+{
+    struct ifaddrs *head;
+    if (getifaddrs(&head)) return 0;
+    int n = 0;
+    for (int pass = 0; pass < 2; pass++) {   /* wired, then Wi-Fi */
+        for (struct ifaddrs *i = head; i && n < max; i = i->ifa_next) {
+            if (!i->ifa_addr || i->ifa_addr->sa_family != AF_INET6 || strncmp(i->ifa_name, "en", 2)) continue;
+            if ((i->ifa_flags & (IFF_UP | IFF_RUNNING)) != (IFF_UP | IFF_RUNNING)) continue;
+            if (!IN6_IS_ADDR_LINKLOCAL(&((struct sockaddr_in6 *)i->ifa_addr)->sin6_addr)) continue;
+            if (is_wifi(i->ifa_name) != (pass == 1)) continue;
+            bool dup = false;
+            for (int k = 0; k < n; k++) dup |= !strcmp(out[k], i->ifa_name);
+            if (!dup) snprintf(out[n++], 32, "%s", i->ifa_name);
+        }
+    }
+    freeifaddrs(head);
+    return n;
+}
+
+static bool sender_state_is(const char *want)
+{
+    static char j[4096];
+    if (!bae_sender_status(j, sizeof j)) return !strcmp(want, "");
+    char key[48];
+    snprintf(key, sizeof key, "\"state\":\"%s\"", want);
+    return strstr(j, key) != NULL;
+}
+
+static uint64_t now_s(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1000000000ull; }
+
+/* Every second: keep the sender on an interface where the receiver answers. A new interface gets
+ * 2 s to find it, as ETA's failover does; on Wi-Fi with a wired link up, try the wired one again (never mid-stream, at
+ * most once a minute). */
+static void auto_tick(void)
+{
+    static uint64_t since, wired_tried;
+    if (strcmp(st.iface, "auto")) return;
+    char c[8][32];
+    int n = candidates(c, 8), at = -1;
+    for (int k = 0; k < n; k++) if (!strcmp(c[k], cur)) at = k;
+    uint64_t now = now_s();
+    if (!n) return;
+    if (at < 0) { start_on(c[0]); since = now; return; }   /* first pick, or the interface went away */
+    bool found = sender_state_is("READY") || sender_state_is("PROBING") || sender_state_is("OPENING") ||
+                 sender_state_is("STREAMING") || sender_state_is("CLOSING");
+    if (found) since = now;
+    else if (now - since >= 2 && n > 1) { start_on(c[(at + 1) % n]); since = now; return; }
+    if (at > 0 && !is_wifi(c[0]) && is_wifi(cur) && !sender_state_is("STREAMING") && now - wired_tried >= 60) {
+        wired_tried = now;
+        start_on(c[0]);
+        since = now;
+    }
+}
+
+static void restart_sender(void)
+{
+    if (!strcmp(st.iface, "auto")) { cur[0] = 0; bae_sender_stop(); auto_tick(); }
+    else start_on(st.iface);
+}
+
+/* unpair: root or a member of admin (gid 80), as etad does for pair_reset. */
+static bool is_admin(xpc_connection_t p)
+{
+    uid_t u = xpc_connection_get_euid(p);
+    if (u == 0) return true;
+    uuid_t uu, gu;
+    int member = 0;
+    if (mbr_uid_to_uuid(u, uu) || mbr_gid_to_uuid(80, gu)) return false;
+    return mbr_check_membership(uu, gu, &member) == 0 && member;
+}
+
+static char *status_json(void)
+{
+    static char snd[4096];
+    if (!bae_sender_status(snd, sizeof snd)) snprintf(snd, sizeof snd, "null");
+    bae_io_stats s;
+    bae_io_read_stats(io, &s, 1);
+    uint32_t list[16], how[5], kind, dsd, n = bae_src_dac_rates(list, 16, how);
+    bae_src_out(&kind, &dsd);
+    char rates[200] = "[";
+    for (uint32_t i = 0; i < n; i++)
+        snprintf(rates + strlen(rates), sizeof rates - strlen(rates), "%s%u", i ? "," : "", list[i]);
+    strlcat(rates, "]", sizeof rates);
+    char *j = NULL;
+    asprintf(&j, "{\"attached\":%s,\"rate\":%u,\"out_rate\":%u,\"target\":%u,\"dac_rates\":%s,\"dsd\":[%u,%u,%u,%u,%u],\"out_kind\":%u,\"out_dsd\":%u,\"running\":%s,\"tone\":%s,\"cpu\":%.2f,\"guard_db\":%.2f,\"iface\":\"%s\",\"active_iface\":\"%s\",\"sender\":%s}",
+             attaches ? "true" : "false", atomic_load(&shm->rate), bae_src_out_rate(), st.out_hz, rates, how[0], how[1], how[2], how[3], how[4], kind, dsd, atomic_load(&shm->running) ? "true" : "false",
+             st.tone ? "true" : "false", s.period_ns > 0 ? s.avg_ns / s.period_ns * 100 : 0, s.guard_db_max, st.iface, cur, snd);
+    return j;
+}
+
+static void on_driver(xpc_connection_t p, xpc_object_t msg)
+{
+    const char *t = xpc_dictionary_get_string(msg, "type");
+    xpc_object_t r = xpc_dictionary_create_reply(msg);
+    if (!r) return;
+    if (t && !strcmp(t, "attach")) {
+        xpc_object_t sh = xpc_shmem_create(shm, shm_size);
+        xpc_dictionary_set_value(r, "shmem", sh);
+        xpc_release(sh);
+        attaches++;
+        fprintf(stderr, "baed: driver attached (pid %d)\n", xpc_connection_get_pid(p));
+    } else {
+        xpc_dictionary_set_string(r, "error", "unknown request");
+    }
+    xpc_connection_send_message(p, r);
+    xpc_release(r);
+}
+
+static void on_app(xpc_connection_t p, xpc_object_t msg)
+{
+    /* settings, tone, iface and unpair come without asking for a reply: r is NULL for them, and
+     * xpc_dictionary_set_* on NULL does nothing. Only status needs one. */
+    const char *t = xpc_dictionary_get_string(msg, "type");
+    xpc_object_t r = xpc_dictionary_create_reply(msg);
+    if (!t) t = "";
+    if (!strcmp(t, "status")) {
+        if (!r) return;
+        char *j = status_json();
+        xpc_dictionary_set_string(r, "json", j ? j : "{}");
+        free(j);
+    } else if (!strcmp(t, "settings")) {
+        size_t n = 0;
+        const void *d = xpc_dictionary_get_data(msg, "settings", &n);
+        if (n != sizeof st.s) {
+            xpc_dictionary_set_string(r, "error", "settings: wrong size (BAE Player and baed from different builds?)");
+        } else {
+            memcpy(&st.s, d, sizeof st.s);
+            bae_io_set_settings(io, &st.s);   /* the running effects take them at the next block, no rebuild */
+            rebuild_if_needed();
+            save();
+        }
+    } else if (!strcmp(t, "tone")) {
+        st.tone = xpc_dictionary_get_bool(msg, "on");
+        bae_io_set_on(io, st.tone);
+        save();
+    } else if (!strcmp(t, "iface")) {
+        const char *i = xpc_dictionary_get_string(msg, "iface");
+        if (!i || !*i || strlen(i) >= sizeof st.iface || strchr(i, '/')) {
+            xpc_dictionary_set_string(r, "error", "bad interface name");
+        } else if (strcmp(i, st.iface)) {
+            snprintf(st.iface, sizeof st.iface, "%s", i);
+            save();
+            restart_sender();
+        }
+    } else if (!strcmp(t, "out_rate")) {
+        uint64_t hz = xpc_dictionary_get_uint64(msg, "hz");
+        st.out_hz = hz > 1536000 ? 1536000 : (uint32_t)hz;
+        bae_src_set_target(st.out_hz);   /* the sender re-opens the stream at the new rate */
+        save();
+    } else if (!strcmp(t, "unpair")) {
+        if (is_admin(p)) bae_sender_unpair();
+        else xpc_dictionary_set_string(r, "error", "needs an administrator");
+    } else {
+        xpc_dictionary_set_string(r, "error", "unknown request");
+    }
+    if (!r) return;
+    xpc_connection_send_message(p, r);
+    xpc_release(r);
+}
+
+/* Both listeners share mq, so the handlers and the timer never run at once. */
+static void listen_on(const char *name, void (*handler)(xpc_connection_t, xpc_object_t))
+{
+    xpc_connection_t l = xpc_connection_create_mach_service(name, mq, XPC_CONNECTION_MACH_SERVICE_LISTENER);
+    xpc_connection_set_event_handler(l, ^(xpc_object_t peer) {
+        if (xpc_get_type(peer) != XPC_TYPE_CONNECTION) return;
+        xpc_connection_set_target_queue(peer, mq);
+        xpc_connection_set_event_handler(peer, ^(xpc_object_t m) {
+            if (xpc_get_type(m) == XPC_TYPE_DICTIONARY) handler(peer, m);
+        });
+        xpc_connection_resume(peer);
+    });
+    xpc_connection_resume(l);
+}
+
+int main(void)
+{
+    setvbuf(stderr, NULL, _IOLBF, 0);
+    load();
+    long page = sysconf(_SC_PAGESIZE);
+    shm_size = (sizeof(bae_shm) + (size_t)page - 1) / (size_t)page * (size_t)page;
+    shm = mmap(NULL, shm_size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_SHARED, -1, 0);
+    if (shm == MAP_FAILED) { perror("baed: mmap"); return 1; }
+    shm->magic = BAE_SHM_MAGIC;
+    shm->version = BAE_SHM_VERSION;
+    bae_ring_resync(&shm->ring);
+
+    if (!(io = bae_io_create(CHUNK))) { fprintf(stderr, "baed: out of memory\n"); return 1; }
+    bae_io_set_on(io, st.tone);
+    bae_io_set_settings(io, &st.s);
+    bae_src_init(shm, io);
+    bae_src_set_target(st.out_hz);
+
+    mq = dispatch_queue_create("com.etaaudio.baed", DISPATCH_QUEUE_SERIAL);
+    dispatch_sync(mq, ^{ rebuild_if_needed(); });
+    listen_on(BAE_XPC_DRIVER, on_driver);
+    listen_on(BAE_XPC_APP, on_app);
+    dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, mq);
+    dispatch_source_set_timer(t, dispatch_time(DISPATCH_TIME_NOW, 0), 100 * NSEC_PER_MSEC, 20 * NSEC_PER_MSEC);
+    dispatch_source_set_event_handler(t, ^{
+        static int ticks;
+        if (++ticks % 10 == 0) auto_tick();
+        rebuild_if_needed();   /* an app changed BAE's rate, or the output rate changed */
+        bae_build *b;
+        while ((b = bae_io_take_retired(io))) bae_build_free(b);
+    });
+    dispatch_resume(t);
+    dispatch_async(mq, ^{ restart_sender(); });
+    fprintf(stderr, "baed: running; network %s\n", st.iface[0] ? st.iface : "(not set yet: BAE Player sets it)");
+    dispatch_main();
+}

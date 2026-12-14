@@ -767,6 +767,20 @@ struct PlayerView: View {
                         if m.gain > 0 && !m.guardOn {
                             Text("Above 0 dB with the peak guard off, it will clip.").font(.system(size: 12)).foregroundStyle(Color.asked).padding(.top, 4)
                         }
+                        Picker("Output rate", selection: $engine.outTarget) {
+                            Text("Same as source").tag(0)
+                            Text(engine.dacRates.last.map { "Highest the DAC takes (\(khz(Float64($0))))" } ?? "Highest the DAC takes").tag(1)
+                            ForEach(Array(Set(engine.dacRates + (engine.outTarget > 1000 ? [engine.outTarget] : []))).sorted(), id: \.self) { r in
+                                Text(khz(Float64(r))).tag(r)
+                            }
+                            ForEach(0..<engine.dsdHow.count, id: \.self) { i in
+                                let n = 64 << i, how = engine.dsdHow[i]
+                                Text("DSD\(n)" + (how == 1 ? "" : how == 2 ? " (DoP)" : " (the DAC doesn't take it)")).tag(n)
+                            }
+                        }.padding(.top, 10)
+                        if engine.outTarget != 0 && engine.rate > 0 {
+                            Text(outRateNote).font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
+                        }
                         Picker("Oversampling", selection: Binding(get: { m.os }, set: { m.os = $0; m.changed() })) {
                             Text("Auto (\(engine.oversampling)x)").tag(255)
                             Text("Off").tag(0); Text("2x").tag(1); Text("4x").tag(2); Text("8x").tag(3); Text("16x").tag(4)
@@ -774,7 +788,8 @@ struct PlayerView: View {
                         if showOutput {
                             Text(pairingNote).foregroundStyle(Color.soft).padding(.top, 8)
                             Picker("Network", selection: $engine.iface) {
-                                ForEach(Array(Set(linkLocalInterfaces() + [engine.iface])).sorted(), id: \.self) { Text($0).tag($0) }
+                                Text(engine.activeIface.isEmpty ? "Automatic" : "Automatic (\(engine.activeIface))").tag("auto")
+                                ForEach(Array(Set(linkLocalInterfaces() + [engine.iface]).subtracting(["auto"])).sorted(), id: \.self) { Text($0).tag($0) }
                             }.padding(.top, 6)
                             Picker("Peak guard", selection: Binding(get: { m.guardOn }, set: { m.guardOn = $0; m.changed() })) {
                                 Text("Intelligent (peak limiter)").tag(true); Text("Off").tag(false)
@@ -795,12 +810,27 @@ struct PlayerView: View {
         case .playing: return "playing"
         case .paused(let p):
             switch p {
-            case .noDriver: return "BAE device missing"
-            case .noPermission: return "needs permission"
-            case .unsupportedFormat: return "unsupported format"
-            case .error(let e): return e
+            case .noService: return "BAE service not running"
+            case .noDriver: return "BAE device not connected"
             }
         }
+    }
+
+    private func khz(_ r: Float64) -> String {
+        r.truncatingRemainder(dividingBy: 1000) == 0 ? "\(Int(r / 1000)) kHz" : String(format: "%.1f kHz", r / 1000)
+    }
+
+    /// What the DAC gets, and why it may differ from what was asked.
+    private var outRateNote: String {
+        let src = engine.rate, out = engine.outRate > 0 ? engine.outRate : src
+        if engine.dacRates.isEmpty { return "Waiting for the receiver to list the DAC's rates." }
+        if engine.outKind != 0 {
+            let way = engine.outKind == 1 ? "native DSD" : "DoP (DSD inside \(khz(Float64(engine.outDSD) * (src.truncatingRemainder(dividingBy: 44100) == 0 ? 44100 : 48000) / 16)) PCM)"
+            let less = engine.outTarget > engine.outDSD ? " The DAC takes no higher DSD." : ""
+            return "\(khz(src)) → effects at \(khz(engine.outRate)) → DSD\(engine.outDSD) as \(way).\(less)"
+        }
+        if out <= src { return "\(khz(src)) to the DAC: it takes nothing higher than the source, or nothing at the rate asked." }
+        return "\(khz(src)) → \(khz(out)) to the DAC, upsampled before the effects."
     }
 
     /// The receiver, from the sender's status (ETA's status-socket "state" and "receiver").
@@ -818,7 +848,7 @@ struct PlayerView: View {
     private var pairingNote: String {
         let st = engine.sender["state"] as? String ?? ""
         if ["DISCOVERING", "FAULT", "", "RESTARTING"].contains(st) {
-            return "BAE Player is its own ETA sender on \(engine.iface). If the receiver already has a sender, pair BAE from the receiver: press p in eta-tui there."
+            return "BAE is its own ETA sender\(engine.activeIface.isEmpty ? "" : " on \(engine.activeIface)"). If the receiver already has a sender, pair BAE from the receiver: press p in eta-tui there."
         }
         return "BAE Player sends to the receiver as its own sender. The receiver plays the newest music, from BAE or from the Mac's ETA."
     }
@@ -827,8 +857,8 @@ struct PlayerView: View {
         switch engine.state {
         case .playing: return "Audio engine: running · \(m.os == 255 ? engine.oversampling : 1 << m.os)x oversampling · \(String(format: "%.1f", engine.cpuPercent))% of the buffer" + (engine.guardDB > 0.05 ? " · guard \(String(format: "%.1f", engine.guardDB)) dB" : "")
         case .idle: return "Audio engine: idle · waiting for apps to play to BAE"
-        case .paused(.noPermission): return "Allow BAE Player in System Settings → Privacy & Security → Screen & System Audio Recording, then reopen it."
-        case .paused(.noDriver): return "The BAE device isn't installed. Reinstall eta-bae."
+        case .paused(.noService): return "baed, BAE's sender, isn't running. Install eta-bae (make install)."
+        case .paused(.noDriver): return "The BAE device hasn't connected to baed. Reinstall eta-bae (make install)."
         default: return "Audio engine: " + stateText
         }
     }
