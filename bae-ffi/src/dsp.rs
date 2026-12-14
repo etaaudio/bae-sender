@@ -38,6 +38,11 @@ pub struct Settings {
     pub bmode: bool,
     pub bmode_hz: f32,
     pub bmode_db: f32,
+    // B-Mode's second mode: a peaking filter (a notch when it cuts), with its own centre, gain and Q.
+    pub bell: bool,
+    pub bell_hz: f32, // 10..40000, held below 0.45 of the rate
+    pub bell_db: f32, // -10..10
+    pub bell_q: f32,  // 0.1..20
     pub harm: Harm,
     pub drive_db: f32, // tubes 0..5, saturators 0..24
     pub mix: f32,      // 0..1
@@ -58,6 +63,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             gain_db: 0.0, bmode: false, bmode_hz: 20.0, bmode_db: 12.0,
+            bell: false, bell_hz: 1000.0, bell_db: -6.0, bell_q: 2.0,
             harm: Harm::Off, drive_db: 0.0, mix: 1.0, hp_hz: 150.0,
             levels: [-40.0, -58.0, -73.0, -86.0, -98.0], phases: [1.0; 5],
             feed: Feed::Off, feed_db: 6.0, feed_hz: 700.0, feed_us: 280.0, feed_res: 6.0, feed_src: 0.0,
@@ -322,6 +328,33 @@ fn shelf_coefs(fs: f64, hz: f64, db: f64) -> ([f64; 3], [f64; 3]) {
     if db > 0.0 { (lift, flat) } else { (flat, lift) }
 }
 
+// Audio EQ cookbook peaking filter: `db` at `hz`, its width set by q (bandwidth hz / q).
+fn bell_coefs(fs: f64, hz: f64, db: f64, q: f64) -> ([f64; 3], [f64; 3]) {
+    let a = 10f64.powf(db / 40.0);
+    let w = 2.0 * PI * hz / fs;
+    let alpha = w.sin() / (2.0 * q);
+    let c = w.cos();
+    ([1.0 + alpha * a, -2.0 * c, 1.0 - alpha * a], [1.0 + alpha / a, -2.0 * c, 1.0 - alpha / a])
+}
+
+// A biquad in f64, transposed direct form II. The peaking filter needs it: a 10 Hz notch at a
+// 768 kHz processing rate has poles a hair from 1, which f32 can't place or run cleanly.
+#[derive(Clone, Copy, Default)]
+struct Bq64 { b0: f64, b1: f64, b2: f64, a1: f64, a2: f64, z1: f64, z2: f64 }
+
+impl Bq64 {
+    fn set(&mut self, b: [f64; 3], a: [f64; 3]) {
+        (self.b0, self.b1, self.b2, self.a1, self.a2) = (b[0] / a[0], b[1] / a[0], b[2] / a[0], a[1] / a[0], a[2] / a[0]);
+    }
+    fn run(&mut self, x: f32) -> f32 {
+        let x = x as f64;
+        let y = self.b0 * x + self.z1;
+        self.z1 = self.b1 * x - self.a1 * y + self.z2;
+        self.z2 = self.b2 * x - self.a2 * y;
+        y as f32
+    }
+}
+
 // Audio EQ cookbook high-pass, Q 1/sqrt(2) (page.js: Q -3.0103 dB).
 fn highpass_coefs(fs: f64, hz: f64) -> ([f64; 3], [f64; 3]) {
     let w = 2.0 * PI * hz / fs;
@@ -356,6 +389,8 @@ pub struct Dsp {
     bmode: Fade,
     pre: f32,
     shelf: [Iir; 2],
+    bell: [Bq64; 2],
+    use_bell: bool,
     // Harmonics
     harm: Fade,
     table: Vec<f32>,
@@ -395,7 +430,7 @@ impl Dsp {
         soft_clip_curve(&mut clip);
         let mut d = Dsp {
             fs, last: None, curve_key: None, os: 2,
-            bmode: fade, pre: 1.0, shelf: [Iir::default(); 2],
+            bmode: fade, pre: 1.0, shelf: [Iir::default(); 2], bell: [Bq64::default(); 2], use_bell: false,
             harm: fade, table: vec![0.0; N], drive_in: 1.0, makeup: 1.0, sat: false,
             hos: Oversampler::new(), hp: [Iir::default(); 2],
             feed: fade, direct: 1.0, cross: 0.0, lp_a: 0.0, flat: false, lp: [0.0; 2],
@@ -434,14 +469,22 @@ impl Dsp {
             self.gos.reset();
         }
 
-        // B-Mode (0 dB is the same as off)
-        let lifts = s.bmode && s.bmode_db > 0.0;
-        self.bmode.on = s.bmode && s.bmode_db != 0.0;
+        // B-Mode, shelf or notch (0 dB is the same as off). A lift lowers the level first by as much,
+        // so it can't clip: the shelf still rises BEEF_OVER_DB past it, the notch's peak doesn't.
+        let bdb = if s.bell { s.bell_db } else { s.bmode_db };
+        let lifts = s.bmode && bdb > 0.0;
+        self.bmode.on = s.bmode && bdb != 0.0;
+        self.use_bell = s.bell;
         if self.bmode.on {
-            let (b, a) = shelf_coefs(fs, s.bmode_hz as f64, s.bmode_db as f64);
-            self.shelf.iter_mut().for_each(|f| f.set(b, a));
+            if s.bell {
+                let (b, a) = bell_coefs(fs, (s.bell_hz as f64).min(0.45 * fs), s.bell_db as f64, s.bell_q as f64);
+                self.bell.iter_mut().for_each(|f| f.set(b, a));
+            } else {
+                let (b, a) = shelf_coefs(fs, s.bmode_hz as f64, s.bmode_db as f64);
+                self.shelf.iter_mut().for_each(|f| f.set(b, a));
+            }
         }
-        self.pre = if lifts { 10f32.powf(-s.bmode_db / 20.0) } else { 1.0 };
+        self.pre = if lifts { 10f32.powf(-bdb / 20.0) } else { 1.0 };
 
         // Harmonics
         let was = self.harm.on;
@@ -503,7 +546,7 @@ impl Dsp {
             Harm::Sat(_) => 6.5, // the high-pass is always on here
             _ => 0.5,
         };
-        let over = s.gain_db.max(0.0) + if lifts { BEEF_OVER_DB } else { 0.0 } + tube_over;
+        let over = s.gain_db.max(0.0) + if lifts && !s.bell { BEEF_OVER_DB } else { 0.0 } + tube_over;
         self.guard.on = s.guard && over > 0.0;
         let slope = 1.0 - 1.0 / GUARD_RATIO;
         self.thr = 10f32.powf((GUARD_CEILING_DB - over / GUARD_RATIO) / slope / 20.0);
@@ -519,7 +562,8 @@ impl Dsp {
 
             if !self.bmode.idle() {
                 let w = self.bmode.tick();
-                let (a, b) = (self.shelf[0].run(x * self.pre), self.shelf[1].run(y * self.pre));
+                let (a, b) = if self.use_bell { (self.bell[0].run(x * self.pre), self.bell[1].run(y * self.pre)) }
+                             else { (self.shelf[0].run(x * self.pre), self.shelf[1].run(y * self.pre)) };
                 x += w * (a - x);
                 y += w * (b - y);
             }
@@ -671,6 +715,42 @@ mod tests {
         let out: Vec<f32> = tone(fs, 100.0, 48000).iter().map(|&v| f.run(v)).collect();
         let g = db(level(&out[24000..], fs, 100.0));
         assert!((g - 9.0).abs() < 0.1, "shelf at 100 Hz: {g} dB");
+    }
+
+    #[test]
+    fn notch_cuts_and_boosts_where_it_says() {
+        // (rate, centre, dB, Q): a notch at 1 kHz, a boost at 40 kHz, and 10 Hz at 768 kHz (f64 needed)
+        for (fs, hz, g, q) in [(48000.0, 1000.0, -10.0, 4.0), (192000.0, 40000.0, 6.0, 1.0), (768000.0, 10.0, -10.0, 1.0)] {
+            let (b, a) = bell_coefs(fs as f64, hz, g, q);
+            let mut f = Bq64::default();
+            f.set(b, a);
+            let n = (fs as usize).max(4 * (fs as f64 / hz) as usize);
+            let out: Vec<f32> = tone(fs, hz as f32, n).iter().map(|&v| f.run(v)).collect();
+            let at = db(level(&out[n / 2..], fs, hz as f32));
+            assert!((at - g as f32).abs() < 0.1, "{hz} Hz at {fs}: {at} dB, wanted {g}");
+            let far = if hz > 1000.0 { hz / 20.0 } else { hz * 20.0 };   // well outside its width
+            let mut f2 = Bq64::default();
+            f2.set(b, a);
+            let out2: Vec<f32> = tone(fs, far as f32, n).iter().map(|&v| f2.run(v)).collect();
+            let away = db(level(&out2[n / 2..], fs, far as f32));
+            assert!(away.abs() < 0.5, "{far} Hz near {hz}: {away} dB");
+        }
+    }
+
+    #[test]
+    fn notch_boost_lowers_the_level_first() {
+        // +10 dB at 1 kHz: lowered 10 dB first, so the centre comes out at 0 dB and elsewhere at -10
+        let fs = 48000.0;
+        let mut d = Dsp::new(fs);
+        let s = Settings { bmode: true, bell: true, bell_hz: 1000.0, bell_db: 10.0, bell_q: 2.0, guard: false, ..Settings::default() };
+        d.set(&s);
+        d.reset();
+        for (hz, want) in [(1000.0, 0.0), (100.0, -10.0)] {
+            let (mut l, mut r) = (tone(fs, hz, 48000), tone(fs, hz, 48000));
+            d.process(&mut l, &mut r);
+            let g = db(level(&l[24000..], fs, hz));
+            assert!((g - want).abs() < 0.3, "{hz} Hz: {g} dB, wanted {want}");
+        }
     }
 
     #[test]

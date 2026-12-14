@@ -99,6 +99,9 @@ check: $(RLIB)
 	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isender \
 		tests/test_dsd.c sender/dsd.c -o build/test_dsd
 	build/test_dsd
+	$(CC) -std=c11 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender -Isender/eta -Iapp \
+		tests/test_state.c $(filter-out build/obj/baed.o,$(DAEMON_OBJ)) $(RLIB) -framework CoreAudio -o build/test_state
+	build/test_state
 
 lint:
 	cargo clippy $(MANIFEST) --all-targets -- -D warnings

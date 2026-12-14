@@ -46,6 +46,11 @@ final class Model: ObservableObject {
     @Published var bmOn = true
     @Published var bmHz = 40.0
     @Published var bmDb = 6.0
+    // B-Mode's notch mode: its own centre, gain and Q, kept apart from the shelf's
+    @Published var bmNotch = false
+    @Published var nHz = 1000.0
+    @Published var nDb = -6.0
+    @Published var nQ = 2.0
     @Published var harmOn = false
     @Published var model = "300b"
     @Published var tubeBase = UserDefaults.standard.string(forKey: "tubeBase") ?? "300b"
@@ -149,6 +154,7 @@ final class Model: ObservableObject {
         var s = bae_settings()
         bae_settings_default(&s)
         s.bmode = bmOn ? 1 : 0; s.bmode_hz = Float(bmHz); s.bmode_db = Float(bmDb)
+        s.bell = bmNotch ? 1 : 0; s.bell_hz = Float(nHz); s.bell_db = Float(nDb); s.bell_q = Float(nQ)
         if harmOn {
             if let i = tubes.firstIndex(where: { $0.0 == model }) { s.harm_kind = 1; s.harm_index = UInt8(i) }
             else if let i = others.firstIndex(where: { $0.0 == model }) { s.harm_kind = 1; s.harm_index = UInt8(4 + i) }
@@ -182,6 +188,7 @@ final class Model: ObservableObject {
         note = String(cString: msg)
         guard r >= 0 else { return r }
         bmOn = s.bmode == 1; bmHz = Double(s.bmode_hz); bmDb = Double(s.bmode_db)
+        bmNotch = s.bell == 1; nHz = Double(s.bell_hz); nDb = Double(s.bell_db); nQ = Double(s.bell_q)
         harmOn = s.harm_kind != 0
         switch s.harm_kind {
         case 1: model = s.harm_index < 4 ? tubes[Int(s.harm_index)].0 : others[Int(s.harm_index) - 4].0
@@ -349,6 +356,93 @@ struct PathCard<Content: View>: View {
 }
 
 // MARK: - Graphs
+
+/// B-Mode's notch: 10 Hz to 40 kHz, -12..+12 dB, the filter's own curve (the analogue peaking response,
+/// which the digital filter matches below a few kHz of its rate's Nyquist), its point to drag, and the
+/// scroll wheel over it to set Q.
+struct NotchGraph: View {
+    @Binding var hz: Double
+    @Binding var db: Double
+    @Binding var q: Double
+    let onChange: () -> Void
+    static let lo = 10.0, hi = 40000.0, range = 12.0
+
+    static func hz(_ f: Double) -> String { f >= 1000 ? String(format: f >= 10000 ? "%.0f kHz" : "%.2g kHz", f / 1000) : "\(Int(f.rounded())) Hz" }
+    static func db(_ d: Double) -> String { (d > 0 ? "+" : d < 0 ? "\u{2212}" : "") + String(format: d.truncatingRemainder(dividingBy: 1) == 0 ? "%.0f dB" : "%.1f dB", abs(d)) }
+    static func stepQ(_ q: Double, _ dir: Double) -> Double { min(max(((q + dir * (q < 2 ? 0.1 : q < 6 ? 0.5 : 1)) * 10).rounded() / 10, 0.1), 20) }
+    static func wheelQ(_ q: Double, _ d: Double) -> Double { min(max((q * pow(1.04, d) * 10).rounded() / 10, 0.1), 20) }
+    /// The peaking filter's gain at f (dB), from its analogue prototype.
+    static func gain(_ f: Double, _ hz: Double, _ db: Double, _ q: Double) -> Double {
+        let a = pow(10, db / 40), r = f / hz, k = r * r - 1
+        return 10 * log10((k * k + pow(r * a / q, 2)) / (k * k + pow(r / (a * q), 2)))
+    }
+
+    var body: some View {
+        GeometryReader { g in
+            let w = g.size.width, h = g.size.height
+            let x = { (f: Double) in w * log(f / Self.lo) / log(Self.hi / Self.lo) }
+            let y = { (d: Double) in h / 2 - d / Self.range * (h / 2 - 8) }
+            ZStack(alignment: .topLeading) {
+                Canvas { c, _ in
+                    for f in [100.0, 1000, 10000] {   // decades
+                        var p = Path(); p.move(to: CGPoint(x: x(f), y: 0)); p.addLine(to: CGPoint(x: x(f), y: h))
+                        c.stroke(p, with: .color(Color.groove), lineWidth: 1)
+                    }
+                    var z = Path(); z.move(to: CGPoint(x: 0, y: y(0))); z.addLine(to: CGPoint(x: w, y: y(0)))
+                    c.stroke(z, with: .color(Color.groove), lineWidth: 1)
+                    var curve = Path()
+                    for i in 0...240 {
+                        let f = Self.lo * pow(Self.hi / Self.lo, Double(i) / 240)
+                        let pt = CGPoint(x: x(f), y: y(Self.gain(f, hz, db, q)))
+                        if i == 0 { curve.move(to: pt) } else { curve.addLine(to: pt) }
+                    }
+                    c.stroke(curve, with: .color(Color.calm), lineWidth: 2)
+                }
+                ForEach([(100.0, "100"), (1000, "1k"), (10000, "10k")], id: \.0) { f, t in
+                    Text(t).font(.system(size: 10)).foregroundStyle(Color.soft).position(x: x(f), y: h - 7)
+                }
+                Circle().fill(Color.calm).frame(width: 14, height: 14).position(x: x(hz), y: y(db))
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                let f = Self.lo * pow(Self.hi / Self.lo, min(max(v.location.x / w, 0), 1))
+                hz = f < 100 ? f.rounded() : f < 1000 ? (f / 5).rounded() * 5 : (f / 50).rounded() * 50
+                db = min(max(((h / 2 - v.location.y) / (h / 2 - 8) * Self.range * 2).rounded() / 2, -10), 10)
+                onChange()
+            })
+            .onScrollWheel { d in q = Self.wheelQ(q, d); onChange() }
+        }
+        .frame(height: 150)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.paper))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.groove))
+    }
+}
+
+/// The scroll wheel over a view, while the pointer is on it: SwiftUI on macOS gives views no wheel
+/// events of their own. It takes the wheel, so the page doesn't scroll meanwhile.
+struct ScrollWheelModifier: ViewModifier {
+    let action: (Double) -> Void
+    @State private var monitor: Any?
+    func body(content: Content) -> some View {
+        content.onHover { inside in
+            if inside, monitor == nil {
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { e in
+                    let d = Double(e.scrollingDeltaY) * (e.hasPreciseScrollingDeltas ? 0.1 : 1)
+                    if d != 0 { action(d) }
+                    return nil
+                }
+            } else if !inside, let m = monitor {
+                NSEvent.removeMonitor(m)
+                monitor = nil
+            }
+        }
+        .onDisappear { if let m = monitor { NSEvent.removeMonitor(m); monitor = nil } }
+    }
+}
+
+extension View {
+    func onScrollWheel(_ action: @escaping (Double) -> Void) -> some View { modifier(ScrollWheelModifier(action: action)) }
+}
 
 /// popup.js drawBeef: 5 Hz-1 kHz, -15..+15 dB, the three presets as curves (click to pick), your
 /// own dashed, a point to drag, and lenses on the axes to drag (frequency below, amount at left).
@@ -995,8 +1089,15 @@ struct PlayerView: View {
     private var bmodeCard: some View {
         PathCard(lit: m.bmOn ? .glow : nil, offWire: !m.bmOn, tapBubble: { m.bmOn.toggle(); m.changed() }) {
             VStack(alignment: .leading, spacing: 0) {
-                effectHeader("B-Mode", "\(m.bmDb > 0 ? "+" : "")\(Int(m.bmDb)) dB at \(Int(m.bmHz)) Hz", m.bmOn, open: $bmOpen)
+                effectHeader("B-Mode", m.bmNotch ? "notch \(NotchGraph.db(m.nDb)) at \(NotchGraph.hz(m.nHz)), Q \(String(format: "%.1f", m.nQ))"
+                                                 : "\(m.bmDb > 0 ? "+" : "")\(Int(m.bmDb)) dB at \(Int(m.bmHz)) Hz", m.bmOn, open: $bmOpen)
                 if bmOpen {
+                    Pills(items: [("shelf", "Shelf"), ("notch", "Notch")],
+                          selection: Binding(get: { m.bmNotch ? "notch" : "shelf" }, set: { m.bmNotch = $0 == "notch" }), onChange: { m.changed() })
+                        .padding(.top, 6).opacity(m.bmOn ? 1 : 0.5)
+                }
+                if bmOpen && m.bmNotch { notchControls.opacity(m.bmOn ? 1 : 0.5).transition(.opacity) }
+                if bmOpen && !m.bmNotch {
                     VStack(alignment: .leading, spacing: 0) {
                         let preset = m.bmDb == 12 && [10.0, 20, 40].contains(m.bmHz) ? "\(Int(m.bmHz))" : ""
                         Pills(items: [("10", "10 Hz"), ("20", "20 Hz"), ("40", "40 Hz")],
@@ -1009,6 +1110,40 @@ struct PlayerView: View {
                     }.opacity(m.bmOn ? 1 : 0.5).transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
+        }
+    }
+
+    /// B-Mode's notch: the graph (drag the point; the scroll wheel sets Q), gain, and frequency and Q
+    /// to type in (Q's field takes the scroll wheel and ‹ › too).
+    private var notchControls: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            NotchGraph(hz: $m.nHz, db: $m.nDb, q: $m.nQ, onChange: m.changed).padding(.top, 8)
+            Knob(label: "Gain", value: $m.nDb, range: -10...10, step: 0.5, format: { NotchGraph.db($0) },
+                 tint: m.nDb > 0 ? .asked : .calm, onChange: m.changed)
+            HStack(spacing: 14) {
+                HStack(spacing: 6) {
+                    Text("Frequency")
+                    TextField("", value: Binding(get: { m.nHz }, set: { m.nHz = min(max(($0).rounded(), 10), 40000); m.changed() }),
+                              format: .number.precision(.fractionLength(0)))
+                        .frame(width: 70).multilineTextAlignment(.trailing)
+                    Text("Hz").foregroundStyle(Color.soft)
+                }
+                Spacer()
+                HStack(spacing: 6) {
+                    Text("Q")
+                    Button("‹") { m.nQ = NotchGraph.stepQ(m.nQ, -1); m.changed() }.buttonStyle(.plain)
+                    TextField("", value: Binding(get: { m.nQ }, set: { m.nQ = min(max(($0 * 10).rounded() / 10, 0.1), 20); m.changed() }),
+                              format: .number.precision(.fractionLength(1)))
+                        .frame(width: 46).multilineTextAlignment(.center)
+                    Button("›") { m.nQ = NotchGraph.stepQ(m.nQ, 1); m.changed() }.buttonStyle(.plain)
+                }
+                .onScrollWheel { d in m.nQ = NotchGraph.wheelQ(m.nQ, d); m.changed() }
+                .help("Type a Q, use ‹ ›, or scroll over it")
+            }.padding(.top, 10)
+            Text(m.nDb < 0 ? "Cuts \(NotchGraph.db(-m.nDb)) at \(NotchGraph.hz(m.nHz)); a higher Q is narrower."
+                 : m.nDb > 0 ? "Lifts \(NotchGraph.db(m.nDb)) at \(NotchGraph.hz(m.nHz)), with the level lowered as much first so it can't clip."
+                 : "Flat: 0 dB does nothing.")
+                .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 6)
         }
     }
 
