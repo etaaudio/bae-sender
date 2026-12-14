@@ -46,6 +46,11 @@ final class Model: ObservableObject {
     @Published var bmOn = true
     @Published var bmHz = 40.0
     @Published var bmDb = 6.0
+    // B-Mode's notch mode: its own centre, gain and Q, kept apart from the shelf's
+    @Published var bmNotch = false
+    @Published var nHz = 1000.0
+    @Published var nDb = -6.0
+    @Published var nQ = 2.0
     @Published var harmOn = false
     @Published var model = "300b"
     @Published var tubeBase = UserDefaults.standard.string(forKey: "tubeBase") ?? "300b"
@@ -149,6 +154,7 @@ final class Model: ObservableObject {
         var s = bae_settings()
         bae_settings_default(&s)
         s.bmode = bmOn ? 1 : 0; s.bmode_hz = Float(bmHz); s.bmode_db = Float(bmDb)
+        s.bell = bmNotch ? 1 : 0; s.bell_hz = Float(nHz); s.bell_db = Float(nDb); s.bell_q = Float(nQ)
         if harmOn {
             if let i = tubes.firstIndex(where: { $0.0 == model }) { s.harm_kind = 1; s.harm_index = UInt8(i) }
             else if let i = others.firstIndex(where: { $0.0 == model }) { s.harm_kind = 1; s.harm_index = UInt8(4 + i) }
@@ -182,6 +188,7 @@ final class Model: ObservableObject {
         note = String(cString: msg)
         guard r >= 0 else { return r }
         bmOn = s.bmode == 1; bmHz = Double(s.bmode_hz); bmDb = Double(s.bmode_db)
+        bmNotch = s.bell == 1; nHz = Double(s.bell_hz); nDb = Double(s.bell_db); nQ = Double(s.bell_q)
         harmOn = s.harm_kind != 0
         switch s.harm_kind {
         case 1: model = s.harm_index < 4 ? tubes[Int(s.harm_index)].0 : others[Int(s.harm_index) - 4].0
@@ -349,6 +356,93 @@ struct PathCard<Content: View>: View {
 }
 
 // MARK: - Graphs
+
+/// B-Mode's notch: 10 Hz to 40 kHz, -12..+12 dB, the filter's own curve (the analogue peaking response,
+/// which the digital filter matches below a few kHz of its rate's Nyquist), its point to drag, and the
+/// scroll wheel over it to set Q.
+struct NotchGraph: View {
+    @Binding var hz: Double
+    @Binding var db: Double
+    @Binding var q: Double
+    let onChange: () -> Void
+    static let lo = 10.0, hi = 40000.0, range = 12.0
+
+    static func hz(_ f: Double) -> String { f >= 1000 ? String(format: f >= 10000 ? "%.0f kHz" : "%.2g kHz", f / 1000) : "\(Int(f.rounded())) Hz" }
+    static func db(_ d: Double) -> String { (d > 0 ? "+" : d < 0 ? "\u{2212}" : "") + String(format: d.truncatingRemainder(dividingBy: 1) == 0 ? "%.0f dB" : "%.1f dB", abs(d)) }
+    static func stepQ(_ q: Double, _ dir: Double) -> Double { min(max(((q + dir * (q < 2 ? 0.1 : q < 6 ? 0.5 : 1)) * 10).rounded() / 10, 0.1), 20) }
+    static func wheelQ(_ q: Double, _ d: Double) -> Double { min(max((q * pow(1.04, d) * 10).rounded() / 10, 0.1), 20) }
+    /// The peaking filter's gain at f (dB), from its analogue prototype.
+    static func gain(_ f: Double, _ hz: Double, _ db: Double, _ q: Double) -> Double {
+        let a = pow(10, db / 40), r = f / hz, k = r * r - 1
+        return 10 * log10((k * k + pow(r * a / q, 2)) / (k * k + pow(r / (a * q), 2)))
+    }
+
+    var body: some View {
+        GeometryReader { g in
+            let w = g.size.width, h = g.size.height
+            let x = { (f: Double) in w * log(f / Self.lo) / log(Self.hi / Self.lo) }
+            let y = { (d: Double) in h / 2 - d / Self.range * (h / 2 - 8) }
+            ZStack(alignment: .topLeading) {
+                Canvas { c, _ in
+                    for f in [100.0, 1000, 10000] {   // decades
+                        var p = Path(); p.move(to: CGPoint(x: x(f), y: 0)); p.addLine(to: CGPoint(x: x(f), y: h))
+                        c.stroke(p, with: .color(Color.groove), lineWidth: 1)
+                    }
+                    var z = Path(); z.move(to: CGPoint(x: 0, y: y(0))); z.addLine(to: CGPoint(x: w, y: y(0)))
+                    c.stroke(z, with: .color(Color.groove), lineWidth: 1)
+                    var curve = Path()
+                    for i in 0...240 {
+                        let f = Self.lo * pow(Self.hi / Self.lo, Double(i) / 240)
+                        let pt = CGPoint(x: x(f), y: y(Self.gain(f, hz, db, q)))
+                        if i == 0 { curve.move(to: pt) } else { curve.addLine(to: pt) }
+                    }
+                    c.stroke(curve, with: .color(Color.calm), lineWidth: 2)
+                }
+                ForEach([(100.0, "100"), (1000, "1k"), (10000, "10k")], id: \.0) { f, t in
+                    Text(t).font(.system(size: 10)).foregroundStyle(Color.soft).position(x: x(f), y: h - 7)
+                }
+                Circle().fill(Color.calm).frame(width: 14, height: 14).position(x: x(hz), y: y(db))
+            }
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { v in
+                let f = Self.lo * pow(Self.hi / Self.lo, min(max(v.location.x / w, 0), 1))
+                hz = f < 100 ? f.rounded() : f < 1000 ? (f / 5).rounded() * 5 : (f / 50).rounded() * 50
+                db = min(max(((h / 2 - v.location.y) / (h / 2 - 8) * Self.range * 2).rounded() / 2, -10), 10)
+                onChange()
+            })
+            .onScrollWheel { d in q = Self.wheelQ(q, d); onChange() }
+        }
+        .frame(height: 150)
+        .background(RoundedRectangle(cornerRadius: 8).fill(Color.paper))
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.groove))
+    }
+}
+
+/// The scroll wheel over a view, while the pointer is on it: SwiftUI on macOS gives views no wheel
+/// events of their own. It takes the wheel, so the page doesn't scroll meanwhile.
+struct ScrollWheelModifier: ViewModifier {
+    let action: (Double) -> Void
+    @State private var monitor: Any?
+    func body(content: Content) -> some View {
+        content.onHover { inside in
+            if inside, monitor == nil {
+                monitor = NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { e in
+                    let d = Double(e.scrollingDeltaY) * (e.hasPreciseScrollingDeltas ? 0.1 : 1)
+                    if d != 0 { action(d) }
+                    return nil
+                }
+            } else if !inside, let m = monitor {
+                NSEvent.removeMonitor(m)
+                monitor = nil
+            }
+        }
+        .onDisappear { if let m = monitor { NSEvent.removeMonitor(m); monitor = nil } }
+    }
+}
+
+extension View {
+    func onScrollWheel(_ action: @escaping (Double) -> Void) -> some View { modifier(ScrollWheelModifier(action: action)) }
+}
 
 /// popup.js drawBeef: 5 Hz-1 kHz, -15..+15 dB, the three presets as curves (click to pick), your
 /// own dashed, a point to drag, and lenses on the axes to drag (frequency below, amount at left).
@@ -668,18 +762,24 @@ struct Stage: View {
 struct PlayerView: View {
     @ObservedObject var m: Model
     @ObservedObject var engine: AudioEngine
+    @ObservedObject var parts: SystemParts
     @State private var presetName = ""
     @State private var pasted = ""
     @State private var showPresets = false
     @State private var showOutput = false
     @State private var showCustomize = false
     @AppStorage("toneOpen") private var toneOpen = true
+    // Each effect card folds on its header; its round button alone turns it on or off.
+    @AppStorage("bmOpen") private var bmOpen = true
+    @AppStorage("harmOpen") private var harmOpen = true
+    @AppStorage("xfOpen") private var xfOpen = true
     @State private var warnedLevel = false
     @State private var askLevel = false
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
+                if parts.state != .ok { installCard.padding(.bottom, 12) }
                 toneTile
                     .animation(.easeInOut(duration: 0.25), value: m.toneOn)
                 path.padding(.top, 12)
@@ -694,6 +794,7 @@ struct PlayerView: View {
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: m.xfOn)
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: toneOpen)
         }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in parts.refresh() }
         .frame(minWidth: 560, idealWidth: 560, maxWidth: 640, minHeight: 760, idealHeight: 900)
         .background(Color.paper)
         .foregroundStyle(Color.ink)
@@ -702,6 +803,37 @@ struct PlayerView: View {
             Button("Cancel", role: .cancel) {}
             Button("Turn off") { warnedLevel = true; m.toneOn = false }
         } message: { Text("Playback may get up to 14 dB louder: B-Mode lowers the level to make room for the bass. Turn your amp down first.") }
+    }
+
+    /// BAE's driver and service: install them (first launch), update them (a new BAE Player), or move
+    /// the app to Applications first (opened from the DMG).
+    private var installCard: some View {
+        let (title, body): (String, String) = switch parts.state {
+        case .notInApplications: ("Move BAE Player to Applications",
+                                  "Drag it from the disk image to the Applications folder, then open it from there to finish installing.")
+        case .newerInstalled: ("A newer BAE is installed",
+                               "This copy of BAE Player is older than the BAE output and service on this Mac. Open the newer BAE Player, or download the latest, and delete this one.")
+        case .outdated: ("Update BAE's driver and service",
+                         "This BAE Player is newer than the BAE output on this Mac. Updating asks for your password; sound stops for a moment.")
+        default: ("Install BAE's driver and service",
+                  "BAE Player adds the BAE output to Sound settings and starts BAE's background service. It asks for your password once; sound stops for a moment.")
+        }
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.system(size: 14, weight: .semibold))
+            Text(body).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
+            if parts.state != .notInApplications && parts.state != .newerInstalled {
+                HStack(spacing: 10) {
+                    Button(parts.state == .outdated ? "Update" : "Install") { parts.install() }
+                        .buttonStyle(.borderedProminent).tint(.glow).disabled(parts.busy)
+                    if parts.busy { ProgressView().controlSize(.small) }
+                }.padding(.top, 2)
+            }
+            if let e = parts.error { Text(e).font(.system(size: 12)).foregroundStyle(Color.alarm) }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Color.glow.opacity(0.12)))
+        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.glow.opacity(0.5)))
     }
 
     private var tileColor: Color {
@@ -778,7 +910,11 @@ struct PlayerView: View {
                                 Text("DSD\(n)" + (how == 1 ? "" : how == 2 ? " (DoP)" : " (the DAC doesn't take it)")).tag(n)
                             }
                         }.padding(.top, 10)
-                        if engine.outTarget != 0 && engine.rate > 0 {
+                        Picker("Processing rate", selection: $engine.processing) {
+                            Text("Same as output").tag(1)
+                            Text("2× source").tag(2); Text("4× source").tag(4); Text("8× source").tag(8); Text("16× source").tag(16)
+                        }.padding(.top, 10)
+                        if (engine.outTarget != 0 || engine.processing > 1) && engine.rate > 0 {
                             Text(outRateNote).font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
                         }
                         if let line = formatLine {
@@ -787,7 +923,7 @@ struct PlayerView: View {
                                 Text(line).font(.system(size: 12, design: .monospaced))
                             }.font(.system(size: 12)).padding(.top, 6)
                         }
-                        if engine.outTarget != 0 {
+                        if engine.outTarget != 0 || engine.processing > 1 {
                             Picker("Upsampling filter", selection: $engine.filter) {
                                 Text("Linear phase").tag(0); Text("Long linear phase").tag(1); Text("Minimum phase").tag(2)
                                 Text("Sinc").tag(4)
@@ -811,7 +947,7 @@ struct PlayerView: View {
                                 Text("Auto (\(engine.oversampling)x)").tag(255)
                                 Text("Off").tag(0); Text("2x").tag(1); Text("4x").tag(2); Text("8x").tag(3); Text("16x").tag(4)
                             }.padding(.top, 10)
-                            Text("Extra headroom inside Harmonics and the peak guard, on top of the output rate.")
+                            Text("Room above 20 kHz for the harmonics Harmonics and the peak guard create, so they don't fold back as aliasing. B-Mode, Crossfeed and Gain create none, so they don't need it.")
                                 .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
                         }
                         if showOutput {
@@ -850,19 +986,25 @@ struct PlayerView: View {
     }
 
     /// What the DAC gets, and why it may differ from what was asked.
+    /// What happens to the music: upsampled for the effects (the processing rate, out), filtered down if
+    /// that's above what's sent (the stage rate), then sent as PCM or DSD.
     private var outRateNote: String {
-        let src = engine.rate, out = engine.outRate > 0 ? engine.outRate : src
-        if engine.dacRates.isEmpty { return "Waiting for the receiver to say what the DAC takes." }
+        let src = engine.rate, fxRate = engine.outRate > 0 ? engine.outRate : src
+        let sent = engine.stageRate > 0 ? engine.stageRate : fxRate
+        if engine.dacRates.isEmpty && engine.outTarget != 0 { return "Waiting for the receiver to say what the DAC takes." }
         let fx = m.toneOn && m.anyEffect
+        let down = fx && fxRate > sent ? ", then filtered back down" : ""
         if engine.outKind != 0 {
             let dsd = "DSD\(engine.outDSD)" + (engine.outKind == 2 ? " (as DoP)" : "")
             let most = engine.outTarget > engine.outDSD ? " That's the highest DSD the DAC takes." : ""
-            return fx ? "Your \(khz(src)) music is upsampled to \(khz(out)) for the effects, then sent to the DAC as \(dsd).\(most)"
+            return fx ? "Your \(khz(src)) music is upsampled to \(khz(fxRate)) for the effects\(down), then sent to the DAC as \(dsd).\(most)"
                       : "Your \(khz(src)) music is sent to the DAC as \(dsd).\(most)"
         }
-        if out <= src { return "Sent at \(khz(src)), as it is: the DAC takes nothing higher than your music, or not the rate chosen." }
-        return fx ? "Your \(khz(src)) music is upsampled to \(khz(out)), then the effects run, then it goes to the DAC."
-                  : "Your \(khz(src)) music is upsampled to \(khz(out)) and sent to the DAC."
+        if fx && fxRate > src {
+            return "Your \(khz(src)) music is upsampled to \(khz(fxRate)) for the effects" + (fxRate > sent ? ", then filtered to \(khz(sent)) for the DAC." : ", then sent to the DAC at that rate.")
+        }
+        if sent <= src { return "Sent at \(khz(src)), as it is: the DAC takes nothing higher than your music, or not the rate chosen." }
+        return "Your \(khz(src)) music is upsampled to \(khz(sent)) and sent to the DAC."
     }
 
     /// What goes on the wire, in eta-tui's words (its format_line): "DSD128 @ 5644800 Hz, native →
@@ -876,7 +1018,7 @@ struct PlayerView: View {
             let name = fam == 44100 ? "DSD\(engine.outDSD)" : "DSD\(engine.outDSD) (48k)"
             return "\(name) @ \(hz) Hz, \(engine.outKind == 1 ? "native" : "DoP") → \(wire)"
         }
-        let hz = Int(engine.outRate > 0 ? engine.outRate : engine.rate)
+        let hz = Int(engine.stageRate > 0 ? engine.stageRate : engine.outRate > 0 ? engine.outRate : engine.rate)
         return "PCM @ \(hz) Hz → \(wire)"
     }
 
@@ -904,7 +1046,7 @@ struct PlayerView: View {
         switch engine.state {
         case .playing: return "Playing through BAE" + (engine.guardDB > 0.05 ? " · peak guard holding back \(String(format: "%.1f", engine.guardDB)) dB" : "")
         case .idle: return "Waiting for apps to play to BAE"
-        case .paused(.noService): return "baed, BAE's sender, isn't running. Install eta-bae (make install)."
+        case .paused(.noService): return parts.state == .ok ? "BAE's background service isn't running. Restart the Mac, or use Update above if it appears." : "BAE's background service isn't installed yet: see above."
         case .paused(.noDriver): return "The BAE device hasn't connected to baed. Reinstall eta-bae (make install)."
         default: return "Audio engine: " + stateText
         }
@@ -933,20 +1075,31 @@ struct PlayerView: View {
         }
     }
 
-    private func effectHeader(_ title: String, _ sub: String, _ on: Bool) -> some View {
+    /// An effect card's header: a click folds or unfolds the card (never turns the effect on or off:
+    /// that's the round button's job alone).
+    private func effectHeader(_ title: String, _ sub: String, _ on: Bool, open: Binding<Bool>) -> some View {
         HStack(spacing: 6) {
             Text(title).foregroundStyle(on ? Color.ink : Color.soft)
             if on && !sub.isEmpty { Text(sub).font(.system(size: 11.5)).foregroundStyle(Color.soft) }
             Spacer()
+            Text(open.wrappedValue ? "▾" : "▸").font(.system(size: 11)).foregroundStyle(Color.soft)
         }
+        .contentShape(Rectangle())
+        .onTapGesture { withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3)) { open.wrappedValue.toggle() } }
     }
 
     private var bmodeCard: some View {
         PathCard(lit: m.bmOn ? .glow : nil, offWire: !m.bmOn, tapBubble: { m.bmOn.toggle(); m.changed() }) {
             VStack(alignment: .leading, spacing: 0) {
-                effectHeader("B-Mode", "\(m.bmDb > 0 ? "+" : "")\(Int(m.bmDb)) dB at \(Int(m.bmHz)) Hz", m.bmOn)
-                    .contentShape(Rectangle()).onTapGesture { m.bmOn.toggle(); m.changed() }
-                if m.bmOn {
+                effectHeader("B-Mode", m.bmNotch ? "notch \(NotchGraph.db(m.nDb)) at \(NotchGraph.hz(m.nHz)), Q \(String(format: "%.1f", m.nQ))"
+                                                 : "\(m.bmDb > 0 ? "+" : "")\(Int(m.bmDb)) dB at \(Int(m.bmHz)) Hz", m.bmOn, open: $bmOpen)
+                if bmOpen {
+                    Pills(items: [("shelf", "Shelf"), ("notch", "Notch")],
+                          selection: Binding(get: { m.bmNotch ? "notch" : "shelf" }, set: { m.bmNotch = $0 == "notch" }), onChange: { m.changed() })
+                        .padding(.top, 6).opacity(m.bmOn ? 1 : 0.5)
+                }
+                if bmOpen && m.bmNotch { notchControls.opacity(m.bmOn ? 1 : 0.5).transition(.opacity) }
+                if bmOpen && !m.bmNotch {
                     VStack(alignment: .leading, spacing: 0) {
                         let preset = m.bmDb == 12 && [10.0, 20, 40].contains(m.bmHz) ? "\(Int(m.bmHz))" : ""
                         Pills(items: [("10", "10 Hz"), ("20", "20 Hz"), ("40", "40 Hz")],
@@ -956,9 +1109,43 @@ struct PlayerView: View {
                              + (m.bmHz > 100 ? " · past the bass" : m.bmDb > 0 ? " · level \u{2212}\(Int(m.bmDb) + 2) dB" : m.bmDb < 0 ? " · bass cut" : " · flat"))
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(m.bmHz > 100 ? Color.alarm : m.bmDb < 0 ? Color.asked : Color.calm).padding(.top, 4)
-                    }.transition(.opacity.combined(with: .move(edge: .top)))
+                    }.opacity(m.bmOn ? 1 : 0.5).transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
+        }
+    }
+
+    /// B-Mode's notch: the graph (drag the point; the scroll wheel sets Q), gain, and frequency and Q
+    /// to type in (Q's field takes the scroll wheel and ‹ › too).
+    private var notchControls: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            NotchGraph(hz: $m.nHz, db: $m.nDb, q: $m.nQ, onChange: m.changed).padding(.top, 8)
+            Knob(label: "Gain", value: $m.nDb, range: -10...10, step: 0.5, format: { NotchGraph.db($0) },
+                 tint: m.nDb > 0 ? .asked : .calm, onChange: m.changed)
+            HStack(spacing: 14) {
+                HStack(spacing: 6) {
+                    Text("Frequency")
+                    TextField("", value: Binding(get: { m.nHz }, set: { m.nHz = min(max(($0).rounded(), 10), 40000); m.changed() }),
+                              format: .number.precision(.fractionLength(0)))
+                        .frame(width: 70).multilineTextAlignment(.trailing)
+                    Text("Hz").foregroundStyle(Color.soft)
+                }
+                Spacer()
+                HStack(spacing: 6) {
+                    Text("Q")
+                    Button("‹") { m.nQ = NotchGraph.stepQ(m.nQ, -1); m.changed() }.buttonStyle(.plain)
+                    TextField("", value: Binding(get: { m.nQ }, set: { m.nQ = min(max(($0 * 10).rounded() / 10, 0.1), 20); m.changed() }),
+                              format: .number.precision(.fractionLength(1)))
+                        .frame(width: 46).multilineTextAlignment(.center)
+                    Button("›") { m.nQ = NotchGraph.stepQ(m.nQ, 1); m.changed() }.buttonStyle(.plain)
+                }
+                .onScrollWheel { d in m.nQ = NotchGraph.wheelQ(m.nQ, d); m.changed() }
+                .help("Type a Q, use ‹ ›, or scroll over it")
+            }.padding(.top, 10)
+            Text(m.nDb < 0 ? "Cuts \(NotchGraph.db(-m.nDb)) at \(NotchGraph.hz(m.nHz)); a higher Q is narrower."
+                 : m.nDb > 0 ? "Lifts \(NotchGraph.db(m.nDb)) at \(NotchGraph.hz(m.nHz)), with the level lowered as much first so it can't clip."
+                 : "Flat: 0 dB does nothing.")
+                .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 6)
         }
     }
 
@@ -969,9 +1156,8 @@ struct PlayerView: View {
     private var harmonicsCard: some View {
         PathCard(lit: m.harmOn ? .glow : nil, offWire: !m.harmOn, tapBubble: { m.harmOn.toggle(); m.changed() }) {
             VStack(alignment: .leading, spacing: 0) {
-                effectHeader("Harmonics", modelName + (m.drive > 0 ? " · drive +\(m.drive.formatted()) dB" : ""), m.harmOn)
-                    .contentShape(Rectangle()).onTapGesture { m.harmOn.toggle(); m.changed() }
-                if m.harmOn { VStack(alignment: .leading, spacing: 0) {
+                effectHeader("Harmonics", modelName + (m.drive > 0 ? " · drive +\(m.drive.formatted()) dB" : ""), m.harmOn, open: $harmOpen)
+                if harmOpen { VStack(alignment: .leading, spacing: 0) {
                     Picker("Model", selection: Binding(get: { m.model }, set: { m.pickModel($0) })) {
                         Section("Tubes") { ForEach(tubes, id: \.0) { Text($0.1).tag($0.0) } }
                         Section("Other") { ForEach(others, id: \.0) { Text($0.1).tag($0.0) } }
@@ -994,7 +1180,7 @@ struct PlayerView: View {
                     let top = m.harmonics.firstIndex(of: m.harmonics.max() ?? 0) ?? 0
                     Text("Total harmonic \(String(format: "%.1f", total))%, mostly the \(["2nd", "3rd", "4th", "5th", "6th"][top]).")
                         .foregroundStyle(Color.calm).padding(.top, 6)
-                }.transition(.opacity.combined(with: .move(edge: .top))) }
+                }.opacity(m.harmOn ? 1 : 0.5).transition(.opacity.combined(with: .move(edge: .top))) }
             }
         }
     }
@@ -1002,8 +1188,8 @@ struct PlayerView: View {
     private var crossfeedCard: some View {
         PathCard(lit: m.xfOn ? .glow : nil, offWire: !m.xfOn, tapBubble: { m.xfOn.toggle(); m.changed() }) {
             VStack(alignment: .leading, spacing: 0) {
-                effectHeader("Crossfeed", m.xfMode, m.xfOn).contentShape(Rectangle()).onTapGesture { m.xfOn.toggle(); m.changed() }
-                if m.xfOn { VStack(alignment: .leading, spacing: 0) {
+                effectHeader("Crossfeed", m.xfMode, m.xfOn, open: $xfOpen)
+                if xfOpen { VStack(alignment: .leading, spacing: 0) {
                     Pills(items: feeds.map { ($0, $0.prefix(1).uppercased() + $0.dropFirst()) },
                           selection: Binding(get: { m.xfMode }, set: { m.pickFeed($0) }), onChange: {}, round: true)
                     if m.xfMode == "resistor" { ResistorDrawing(res: m.fres, src: m.fsrc, on: true) }
@@ -1024,7 +1210,7 @@ struct PlayerView: View {
                         Knob(label: "Source", value: $m.fsrc, range: -1...3, step: 1, format: { ohms[Int($0.rounded())] ?? "" }, onChange: m.changed)
                     }
                     Text("Crossfeed is on").foregroundStyle(Color.calm).padding(.top, 8)
-                }.transition(.opacity.combined(with: .move(edge: .top))) }
+                }.opacity(m.xfOn ? 1 : 0.5).transition(.opacity.combined(with: .move(edge: .top))) }
             }
         }
     }
@@ -1130,12 +1316,18 @@ struct BAEPlayerApp: App {
         AppDelegate.model = m
         return m
     }()
+    @StateObject private var parts = SystemParts()
 
     var body: some Scene {
         Window("BAE Player", id: "main") {
-            PlayerView(m: m, engine: m.engine)
+            PlayerView(m: m, engine: m.engine, parts: parts)
         }
         .windowResizability(.contentSize)
+        .commands {
+            CommandGroup(after: .appInfo) {
+                Button("Uninstall BAE…") { parts.uninstall() }.disabled(parts.busy)
+            }
+        }
         MenuBarExtra {
             MenuContent(m: m, engine: m.engine)
         } label: {

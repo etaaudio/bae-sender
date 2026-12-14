@@ -63,6 +63,21 @@ int main(void)
     assert(drv_get_stats().silent == 0);
     assert(bae_src_heard());   /* the apps' audio had sound */
 
+    /* processing rate 4x at the source's rate: the effects at 192 kHz, sent at 48 kHz, the tone kept */
+    void bae_src_set_processing(uint32_t factor);
+    uint32_t bae_src_out_rate(void), bae_src_stage_rate(void);
+    bae_src_set_processing(4);
+    for (int k = 0; k < 20; k++) bae_ring_write(&shm->ring, in, 480);
+    static uint8_t o48[480 * 8];
+    drv_read(ETA_FMT_S32_LE, o48, 480);   /* re-sets up at 192 kHz, from 30 ms behind */
+    for (int k = 0; k < 40; k++) bae_ring_write(&shm->ring, in, 480);
+    drv_read(ETA_FMT_S32_LE, o48, 480); drv_read(ETA_FMT_S32_LE, o48, 480);
+    assert(bae_src_out_rate() == 192000 && bae_src_stage_rate() == 48000);
+    peak = 0;
+    for (int i = 0; i < 480 * 2; i++) { double v = fabs((double)(int32_t)eta_get32(o48 + 4 * i) / 2147483648.0); if (v > peak) peak = v; }
+    assert(peak > 0.48 && peak < 0.52);
+    bae_src_set_processing(1);
+
     /* output rate: at most 100 kHz gives the DAC's 96 kHz; the highest gives 192 kHz, and the stream
      * at 192 kHz carries the same tone at the same level */
     bae_src_set_target(100000);

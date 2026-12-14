@@ -29,11 +29,16 @@ build/BAE.driver: driver/BAEDriver.c driver/Info.plist shared/ring.c shared/ring
 # BAE Player: the window (Swift) and the DSP helpers it shows (C, Rust), bundled like
 # ETA's mac/App/build.mk. Built without spaces in the path, then bundled.
 APP := build/BAE Player.app
-app: ffi build/bae-player
-	rm -rf "$(APP)" && mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources"
+# It carries BAE's system parts in Contents/Resources/Install and installs them itself (installer/install.sh,
+# on first launch, with an administrator's password): the DMG is drag-to-Applications.
+app: ffi build/bae-player driver daemon
+	rm -rf "$(APP)" && mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources/Install"
 	sed 's/__VERSION__/$(VERSION)/' app/Info.plist > "$(APP)/Contents/Info.plist"
 	cp app/BAEPlayer.icns "$(APP)/Contents/Resources/"
 	cp build/bae-player "$(APP)/Contents/MacOS/BAE Player"
+	cp -R build/BAE.driver "$(APP)/Contents/Resources/Install/"
+	cp build/baed daemon/com.etaaudio.baed.plist installer/install.sh installer/uninstall.sh "$(APP)/Contents/Resources/Install/"
+	date +%s > "$(APP)/Contents/Resources/Install/build"   # which parts are newer: BAE Player never installs older ones
 	codesign --force -s - "$(APP)"
 
 # baed: the effects (app/io.c, Rust DSP) and ETA's eta-send and protocol code (MIT, sender/eta_send.c
@@ -49,45 +54,28 @@ build/obj/%.o: %.c sender/*.h sender/eta/*.h app/*.h shared/*.h
 	$(CC) $(CFLAGS) -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender -Isender/eta -Iapp -c $< -o $@
 
 build/baed: $(DAEMON_OBJ) $(RLIB)
-	$(CC) $(DAEMON_OBJ) $(RLIB) -framework CoreAudio -o $@
+	$(CC) $(DAEMON_OBJ) $(RLIB) -framework CoreAudio -framework SystemConfiguration -framework CoreFoundation -o $@
 	codesign --force -s - $@
 
 # BAE Player is only the window: io.c for the harmonics readout and preset names, no audio.
-build/bae-player: app/AudioEngine.swift app/BAEPlayer.swift app/bridging.h build/obj/io.o $(RLIB)
+build/bae-player: app/AudioEngine.swift app/BAEPlayer.swift app/Install.swift app/bridging.h build/obj/io.o $(RLIB)
 	swiftc -O -swift-version 5 -target arm64-apple-macos$(MACOS) -parse-as-library -Xcc -Ibae-ffi/include -import-objc-header app/bridging.h \
-		app/BAEPlayer.swift app/AudioEngine.swift build/obj/io.o $(RLIB) \
+		app/BAEPlayer.swift app/AudioEngine.swift app/Install.swift build/obj/io.o $(RLIB) \
 		-framework CoreAudio -framework AudioToolbox -framework ServiceManagement -o $@
 
 $(RLIB): bae-ffi/src/lib.rs bae-ffi/src/dsp.rs bae-ffi/Cargo.toml
 	cargo build $(MANIFEST) --release --target $(TARGET)
 
-# Development install: needs sudo. Restarting coreaudiod loads the driver (all audio stops for a moment).
-# Development install: needs sudo, once (like ETA's installer). The driver goes to the HAL folder,
-# baed and its launchd job to their places; restarting coreaudiod loads the driver (audio stops for
-# a moment). A pairing BAE Player already made (its DEVICE_ID) moves to baed.
-# Build first as yourself (make driver daemon): under sudo this only copies, so build/ stays yours.
+# Development install, as BAE Player's Install button does it (installer/install.sh from the built app):
+# needs sudo; Core Audio restarts (sound stops for a moment). Build first as yourself (make app):
+# under sudo this only copies, so build/ stays yours.
 install:
-	@[ -f build/baed ] && [ -d build/BAE.driver ] || { echo "make driver daemon first (not under sudo)"; exit 1; }
-	mkdir -p "$(STATE)" /Library/Logs/BAE
-	cp build/baed "$(STATE)/baed"
-	[ -f "$(STATE)/device_id" ] || [ ! -f "$$(eval echo ~$$SUDO_USER)/Library/Application Support/BAE Player/device_id" ] || \
-		cp "$$(eval echo ~$$SUDO_USER)/Library/Application Support/BAE Player/device_id" "$(STATE)/device_id"
-	chown root:wheel "$(STATE)/baed" && chown nobody "$(STATE)" /Library/Logs/BAE
-	[ ! -f "$(STATE)/device_id" ] || chown nobody "$(STATE)/device_id"
-	cp daemon/com.etaaudio.baed.plist /Library/LaunchDaemons/ && chown root:wheel /Library/LaunchDaemons/com.etaaudio.baed.plist
-	launchctl bootout system/com.etaaudio.baed 2>/dev/null || true
-	for i in 1 2 3 4 5 6 7 8 9 10; do launchctl print system/com.etaaudio.baed >/dev/null 2>&1 || break; sleep 0.5; done   # bootout returns before the job is gone
-	launchctl bootstrap system /Library/LaunchDaemons/com.etaaudio.baed.plist
-	rm -rf $(HAL)/BAE.driver
-	cp -R build/BAE.driver $(HAL)/
-	chown -R root:wheel $(HAL)/BAE.driver
-	killall coreaudiod
+	@[ -d "$(APP)/Contents/Resources/Install" ] || { echo "make app first (not under sudo)"; exit 1; }
+	sh "$(APP)/Contents/Resources/Install/install.sh" "$(APP)/Contents/Resources/Install"
 
+# As BAE Player's "Uninstall BAE…": the driver, baed, settings, and this built app (rebuild with make app).
 uninstall:
-	launchctl bootout system/com.etaaudio.baed 2>/dev/null || true
-	rm -f /Library/LaunchDaemons/com.etaaudio.baed.plist "$(STATE)/baed"
-	rm -rf $(HAL)/BAE.driver
-	killall coreaudiod
+	sh installer/uninstall.sh "$(APP)"
 
 # Rust tests (bae-ffi and dsp.rs's own), the C header, and the driver without coreaudiod.
 check: $(RLIB)
@@ -112,6 +100,9 @@ check: $(RLIB)
 	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isender \
 		tests/test_dsd.c sender/dsd.c -o build/test_dsd
 	build/test_dsd
+	$(CC) -std=c11 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender -Isender/eta -Iapp \
+		tests/test_state.c $(filter-out build/obj/baed.o,$(DAEMON_OBJ)) $(RLIB) -framework CoreAudio -framework SystemConfiguration -framework CoreFoundation -o build/test_state
+	build/test_state
 
 lint:
 	cargo clippy $(MANIFEST) --all-targets -- -D warnings

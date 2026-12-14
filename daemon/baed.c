@@ -27,7 +27,9 @@
 #include <unistd.h>
 #include <xpc/xpc.h>
 
+#ifndef STATE_DIR   /* tests point it elsewhere */
 #define STATE_DIR  "/Library/Application Support/BAE"
+#endif
 #define STATE_FILE STATE_DIR "/state"
 #define DEVICE_ID  STATE_DIR "/device_id"
 #define CHUNK      1024   /* largest block the sender hands the effects (source_bae.c) */
@@ -39,14 +41,26 @@ typedef struct {
     char iface[32];
     uint32_t out_hz;   /* output rate: 0 the source's, 1 the DAC's highest, else at most this; added later */
     uint8_t filter, modulator;   /* upsampling filter, DSD modulator; added later: 0 = the first ones */
+    uint8_t proc;                /* processing rate: times the source; added later: 0 = off */
 } state;
 static state st;
+
+/* The same, from before B-Mode's notch: bae_settings was 260 bytes, so everything after it sat 12
+ * bytes earlier. load() reads these and carries them over. */
+typedef struct {
+    uint8_t s[260];
+    uint8_t tone;
+    char iface[32];
+    uint32_t out_hz;
+    uint8_t filter, modulator, proc;
+} state_v1;
 
 static bae_shm *shm;
 static size_t shm_size;
 static bae_io *io;
 static uint32_t built_rate, built_os = 0xffffffff;
 static int attaches;
+static uint32_t settings_rx;   /* settings messages from BAE Player */
 static dispatch_queue_t mq;   /* everything but the sender's thread and the effects */
 static char cur[32];          /* the interface the sender runs on: st.iface, or automatic's pick */
 
@@ -63,16 +77,28 @@ static void load(void)
     bae_settings_default(&st.s);
     st.tone = 1;
     FILE *f = fopen(STATE_FILE, "rb");
-    if (f) {
-        state t;
-        size_t got = fread(&t, 1, sizeof t, f);   /* a file from before out_hz is shorter: it stays 0 */
-        if (got >= offsetof(state, out_hz)) {
-            memset((char *)&t + got, 0, sizeof t - got);
-            st = t;
-            st.iface[sizeof st.iface - 1] = 0;
-        }
-        fclose(f);
+    if (!f) return;
+    uint8_t buf[sizeof(state) + 64];
+    size_t got = fread(buf, 1, sizeof buf, f);
+    fclose(f);
+    /* Only sizes this version knows: a file from a newer baed (a downgrade) would be read at the wrong
+     * places, so it's left alone and baed starts from its defaults. */
+    if (got == sizeof(state)) {   /* this version's */
+        memcpy(&st, buf, sizeof st);
+    } else if (got == 296 || got == 300 || got == sizeof(state_v1)) {   /* before out_hz, before filter, v1 */
+        /* an older one (shorter still from before out_hz, filter or proc: those stay 0). Its settings'
+         * last byte was padding, now `bell` (0: the shelf); the notch's other fields keep their defaults. */
+        state_v1 o = { 0 };
+        memcpy(&o, buf, got);
+        memcpy(&st.s, o.s, sizeof o.s);
+        st.tone = o.tone;
+        memcpy(st.iface, o.iface, sizeof st.iface);
+        st.out_hz = o.out_hz; st.filter = o.filter; st.modulator = o.modulator; st.proc = o.proc;
+        fprintf(stderr, "baed: settings from an older version carried over\n");
+    } else {
+        fprintf(stderr, "baed: settings file of %zu bytes is from another version: starting from defaults\n", got);
     }
+    st.iface[sizeof st.iface - 1] = 0;
 }
 
 /* A new build for the rate the effects run at (the driver's, times the output factor), or for a
@@ -196,10 +222,12 @@ static char *status_json(void)
     for (uint32_t i = 0; i < n; i++)
         snprintf(rates + strlen(rates), sizeof rates - strlen(rates), "%s%u", i ? "," : "", list[i]);
     strlcat(rates, "]", sizeof rates);
+    uint32_t sc[3];
+    bae_io_settings_counts(io, sc);
     char *j = NULL;
-    asprintf(&j, "{\"attached\":%s,\"rate\":%u,\"out_rate\":%u,\"target\":%u,\"dac_rates\":%s,\"dsd\":[%u,%u,%u,%u,%u],\"out_kind\":%u,\"out_dsd\":%u,\"running\":%s,\"tone\":%s,\"cpu\":%.2f,\"guard_db\":%.2f,\"iface\":\"%s\",\"active_iface\":\"%s\",\"sender\":%s}",
-             attaches ? "true" : "false", atomic_load(&shm->rate), bae_src_out_rate(), st.out_hz, rates, how[0], how[1], how[2], how[3], how[4], kind, dsd, atomic_load(&shm->running) ? "true" : "false",
-             st.tone ? "true" : "false", s.period_ns > 0 ? s.avg_ns / s.period_ns * 100 : 0, s.guard_db_max, st.iface, cur, snd);
+    asprintf(&j, "{\"attached\":%s,\"rate\":%u,\"out_rate\":%u,\"stage_rate\":%u,\"proc\":%u,\"target\":%u,\"dac_rates\":%s,\"dsd\":[%u,%u,%u,%u,%u],\"out_kind\":%u,\"out_dsd\":%u,\"running\":%s,\"tone\":%s,\"cpu\":%.2f,\"guard_db\":%.2f,\"settings\":[%u,%u,%u,%u],\"iface\":\"%s\",\"active_iface\":\"%s\",\"sender\":%s}",
+             attaches ? "true" : "false", atomic_load(&shm->rate), bae_src_out_rate(), bae_src_stage_rate(), st.proc ? st.proc : 1, st.out_hz, rates, how[0], how[1], how[2], how[3], how[4], kind, dsd, atomic_load(&shm->running) ? "true" : "false",
+             st.tone ? "true" : "false", s.period_ns > 0 ? s.avg_ns / s.period_ns * 100 : 0, s.guard_db_max, settings_rx, sc[0], sc[1], sc[2], st.iface, cur, snd);
     return j;
 }
 
@@ -240,6 +268,7 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
             xpc_dictionary_set_string(r, "error", "settings: wrong size (BAE Player and baed from different builds?)");
         } else {
             memcpy(&st.s, d, sizeof st.s);
+            settings_rx++;
             bae_io_set_settings(io, &st.s);   /* the running effects take them at the next block, no rebuild */
             rebuild_if_needed();
             save();
@@ -269,6 +298,11 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
     } else if (!strcmp(t, "modulator")) {
         st.modulator = (uint8_t)xpc_dictionary_get_uint64(msg, "kind");
         bae_src_set_modulator(st.modulator);
+    bae_src_set_processing(st.proc);
+        save();
+    } else if (!strcmp(t, "proc")) {
+        st.proc = (uint8_t)xpc_dictionary_get_uint64(msg, "kind");
+        bae_src_set_processing(st.proc);
         save();
     } else if (!strcmp(t, "unpair")) {
         if (is_admin(p)) bae_sender_unpair();

@@ -111,6 +111,11 @@ final class AudioEngine: ObservableObject {
     @Published var filter: Int = UserDefaults.standard.object(forKey: "filter") as? Int ?? 0 {
         didSet { UserDefaults.standard.set(filter, forKey: "filter"); sendKind("filter", filter) }
     }
+    /// Processing rate: the whole Tone chain at 1 (the output's rate), 2, 4, 8 or 16 times the source.
+    @Published var processing: Int = UserDefaults.standard.object(forKey: "processing") as? Int ?? 1 {
+        didSet { UserDefaults.standard.set(processing, forKey: "processing"); sendKind("proc", processing) }
+    }
+    @Published private(set) var stageRate: Float64 = 0
     /// DSD modulator: 0 standard (5th order), 1 precision (7th order).
     @Published var modulator: Int = UserDefaults.standard.object(forKey: "modulator") as? Int ?? 0 {
         didSet { UserDefaults.standard.set(modulator, forKey: "modulator"); sendKind("modulator", modulator) }
@@ -125,7 +130,16 @@ final class AudioEngine: ObservableObject {
     @Published private(set) var activeIface = ""
     @Published private(set) var outRate: Float64 = 0
 
-    private let conn = xpc_connection_create_mach_service("com.etaaudio.baed.app", nil, 0)
+    private var conn = AudioEngine.connect()
+
+    /// A connection to baed. One made while baed's job was unregistered (an update swaps its files)
+    /// is invalid for good, so a failed status request makes a new one (tick).
+    private static func connect() -> xpc_connection_t {
+        let c = xpc_connection_create_mach_service("com.etaaudio.baed.app", nil, 0)
+        xpc_connection_set_event_handler(c) { _ in }   // errors show up as failed status requests
+        xpc_connection_resume(c)
+        return c
+    }
     private var settings = bae_settings()
     private var toneOn = true
     private var timers: [Timer] = []
@@ -133,8 +147,6 @@ final class AudioEngine: ObservableObject {
 
     init() {
         bae_settings_default(&settings)
-        xpc_connection_set_event_handler(conn) { _ in }   // errors show up as failed status requests
-        xpc_connection_resume(conn)
         var a = addr(kAudioHardwarePropertyDefaultOutputDevice)
         AudioObjectAddPropertyListenerBlock(system, &a, DispatchQueue.main) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.refreshChosen() }
@@ -178,12 +190,15 @@ final class AudioEngine: ObservableObject {
         guard xpc_get_type(r) == XPC_TYPE_DICTIONARY, let c = xpc_dictionary_get_string(r, "json"),
               let j = try? JSONSerialization.jsonObject(with: Data(String(cString: c).utf8)) as? [String: Any] else {
             state = .paused(.noService)
+            xpc_connection_cancel(conn)
+            conn = Self.connect()   // try afresh next second
             pushed = false   // baed comes back with what it saved; BAE Player's may be newer
             return
         }
-        if !pushed { pushed = true; apply(settings); setTone(toneOn); sendIface(); sendOutTarget(); sendKind("filter", filter); sendKind("modulator", modulator) }
+        if !pushed { pushed = true; apply(settings); setTone(toneOn); sendIface(); sendOutTarget(); sendKind("filter", filter); sendKind("modulator", modulator); sendKind("proc", processing) }
         activeIface = j["active_iface"] as? String ?? ""
         outRate = (j["out_rate"] as? NSNumber)?.doubleValue ?? 0
+        stageRate = (j["stage_rate"] as? NSNumber)?.doubleValue ?? 0
         dacRates = (j["dac_rates"] as? [NSNumber])?.map(\.intValue) ?? []
         dsdHow = (j["dsd"] as? [NSNumber])?.map(\.intValue) ?? [0, 0, 0, 0, 0]
         outKind = (j["out_kind"] as? NSNumber)?.intValue ?? 0

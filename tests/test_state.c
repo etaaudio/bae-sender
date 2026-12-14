@@ -1,0 +1,46 @@
+/* baed's saved state (daemon/baed.c load): a file from before B-Mode's notch (settings 260 bytes)
+ * carries every setting over, the notch at its defaults; this version's file reads back as written.
+ * SPDX-License-Identifier: MPL-2.0 */
+#define STATE_DIR "/tmp/bae-test-state"
+#define main baed_main
+#include "../daemon/baed.c"
+#undef main
+#include <assert.h>
+#include <sys/stat.h>
+
+int main(void)
+{
+    mkdir(STATE_DIR, 0700);
+    /* an older file, with values set by hand */
+    state_v1 o;
+    memset(&o, 0, sizeof o);
+    bae_settings old;
+    bae_settings_default(&old);
+    old.gain_db = -4; old.bmode = 1; old.bmode_hz = 32; old.bmode_db = 9; old.feed = 4;
+    bae_settings_set_name(&old, "Mine");
+    memcpy(o.s, &old, 260);
+    o.s[259] = 0;   /* padding then: the shelf now */
+    o.tone = 1; snprintf(o.iface, sizeof o.iface, "en3"); o.out_hz = 256; o.filter = 4; o.modulator = 1; o.proc = 0;
+    FILE *f = fopen(STATE_FILE, "wb"); fwrite(&o, sizeof o, 1, f); fclose(f);
+    load();
+    char name[64];
+    bae_settings_get_name(&st.s, name, sizeof name);
+    assert(st.s.gain_db == -4 && st.s.bmode == 1 && st.s.bmode_hz == 32 && st.s.bmode_db == 9 && st.s.feed == 4);
+    assert(!strcmp(name, "Mine"));
+    assert(st.s.bell == 0 && st.s.bell_hz == 1000 && st.s.bell_db == -6 && st.s.bell_q == 2);   /* the notch's defaults */
+    assert(st.tone == 1 && !strcmp(st.iface, "en3") && st.out_hz == 256 && st.filter == 4 && st.modulator == 1);
+    /* this version's file: written, read back */
+    st.s.bell = 1; st.s.bell_hz = 3150; st.s.bell_q = 4.2f; st.proc = 8;
+    save();
+    memset(&st, 0, sizeof st);
+    load();
+    assert(st.s.bell == 1 && st.s.bell_hz == 3150 && st.s.bell_q == 4.2f && st.proc == 8 && !strcmp(st.iface, "en3"));
+    /* a file from a newer version (longer): not read at the wrong places, defaults instead */
+    f = fopen(STATE_FILE, "ab"); fwrite("12345678", 8, 1, f); fclose(f);
+    memset(&st, 0, sizeof st);
+    load();
+    assert(st.s.bell == 0 && st.s.bmode_hz == 20 && st.iface[0] == 0 && st.tone == 1);   /* defaults */
+    remove(STATE_FILE);
+    puts("test_state: ok");
+    return 0;
+}

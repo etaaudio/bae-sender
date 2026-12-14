@@ -1,28 +1,4 @@
 #!/bin/sh
-# After the files are in place: baed's state and log folders (baed runs as nobody), the driver's
-# permissions, then Core Audio and baed. SPDX-License-Identifier: MPL-2.0
-set -eu
-SUPPORT="/Library/Application Support/BAE"
-PLIST=/Library/LaunchDaemons/com.etaaudio.baed.plist
-DRIVER=/Library/Audio/Plug-Ins/HAL/BAE.driver
-
-# 1. State (settings, DEVICE_ID: kept across updates) owned by nobody; the program by root.
-chown root:wheel "$SUPPORT/baed" "$SUPPORT/uninstall.sh"
-chmod 755 "$SUPPORT/baed" "$SUPPORT/uninstall.sh"
-chown nobody "$SUPPORT"
-[ ! -e "$SUPPORT/state" ] || chown nobody "$SUPPORT/state"
-[ ! -e "$SUPPORT/device_id" ] || chown nobody "$SUPPORT/device_id"
-install -d -o nobody -g wheel -m 0755 /Library/Logs/BAE
-chown root:wheel "$PLIST" && chmod 644 "$PLIST"
-if [ -d "$DRIVER" ]; then
-    chown -R root:wheel "$DRIVER"
-    find "$DRIVER" -type d -exec chmod 755 {} +
-    find "$DRIVER" -type f -exec chmod 644 {} +
-    find "$DRIVER/Contents/MacOS" -type f -exec chmod 755 {} +
-fi
-
-# 2. Core Audio first, so no driver from before attaches to the new baed; the new one attaches within 1 s.
-killall coreaudiod 2>/dev/null || true
-launchctl bootstrap system "$PLIST"
-echo "ok: eta-bae installed. Choose \"BAE\" in Sound settings; open BAE Player for its settings."
-exit 0
+# The .pkg put BAE Player in Applications: install BAE's system parts from inside it, as the app's
+# own Install button does. SPDX-License-Identifier: MPL-2.0
+exec sh "/Applications/BAE Player.app/Contents/Resources/Install/install.sh" "/Applications/BAE Player.app/Contents/Resources/Install"

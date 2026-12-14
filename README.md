@@ -1,6 +1,6 @@
 # eta-bae
 
-**BAE's sound for [ETA](https://github.com/etaaudio/ETA).** A second output on your Mac, **BAE**, next to "ETA: &lt;your DAC&gt;". Play to it and your music goes to your ETA receiver through BAE's tone controls; play to ETA's own output for bit-perfect sound, as before. Nothing in ETA changes.
+**BAE's sound for [ETA](https://github.com/etaaudio/ETA).** A second output on your Mac, **BAE**, next to ETA's own output. Play to it and your music goes to your ETA receiver through BAE's tone controls; play to ETA's own output for bit-perfect sound, as before. Nothing in ETA changes.
 
 > **Status: 0.1.0, pre-release.** Apple Silicon Macs with macOS 14.2 or later, and an ETA receiver. Like ETA, there's no authentication or encryption on the network: use it on a direct cable or a home network you trust. The installer isn't notarized yet.
 
@@ -19,7 +19,7 @@
 ## Install
 
 1. Download `eta-bae-<version>-macOS.dmg` from [Releases](https://github.com/etaaudio/eta-bae/releases) and open **Install eta-bae.pkg**. It isn't notarized yet: if macOS won't open it, choose **Open Anyway** in System Settings → Privacy & Security. It asks for your password once, and sound stops for a moment while Core Audio restarts.
-2. In Sound settings, choose **BAE** as the output (choose "ETA: &lt;your DAC&gt;" for bit-perfect ETA).
+2. In Sound settings, choose **BAE** as the output (choose ETA's own output, **ETA**, for bit-perfect ETA).
 3. Open **BAE Player** from Applications for the tone controls and the output rate.
 4. If your receiver already has a sender paired, pair BAE on the receiver: `p` in its eta-tui.
 
