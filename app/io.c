@@ -8,6 +8,7 @@
  * for 50 ms on the same input, crossfade in linearly over 20 ms, and leave through `retired`
  * (design: docs/designs/eta-bae.md, "Audio callback"). */
 #include "io.h"
+#include "ring.h"
 #include <mach/mach_time.h>
 #include <math.h>
 #include <stdatomic.h>
@@ -19,6 +20,8 @@ struct bae_build { Dsp *dsp; float fs; };
 struct bae_io {
     uint32_t max;
     float *dl, *dr, *al, *ar, *bl, *br;      /* dry, active wet, warming wet */
+    float *scratch;                           /* interleaved, for the ring */
+    int to_ring;                              /* the result goes to the sender's ring, not the output */
     /* owned by the callback */
     bae_build *active, *warming, *to_retire;
     uint32_t warm_left, fade_left, fade_len, silent;
@@ -49,9 +52,10 @@ bae_io *bae_io_create(uint32_t max_frames)
 {
     if (!max_frames) max_frames = 4096;
     bae_io *io = calloc(1, sizeof *io);
-    float *mem = calloc((size_t)max_frames * 6, sizeof(float));
+    float *mem = calloc((size_t)max_frames * 8, sizeof(float));
     if (!io || !mem) { free(io); free(mem); return NULL; }
     io->max = max_frames;
+    io->scratch = mem + 6 * max_frames;
     io->dl = mem; io->dr = mem + max_frames; io->al = mem + 2 * max_frames;
     io->ar = mem + 3 * max_frames; io->bl = mem + 4 * max_frames; io->br = mem + 5 * max_frames;
     atomic_store(&io->on, 1);
@@ -203,16 +207,19 @@ OSStatus bae_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const AudioBu
     bae_io *io = ctx;
     uint64_t t0 = mach_absolute_time();
     flush_denormals();
-    if (!out || !out->mNumberBuffers || !out->mBuffers[0].mData) return noErr;
-    float *dst = out->mBuffers[0].mData;
-    uint32_t out_frames = out->mBuffers[0].mDataByteSize / 8;
-    if (!in || !in->mNumberBuffers || !in->mBuffers[0].mData || out->mBuffers[0].mNumberChannels != 2) {
-        memset(dst, 0, out->mBuffers[0].mDataByteSize);
+    int has_out = out && out->mNumberBuffers && out->mBuffers[0].mData;
+    if (has_out && io->to_ring) memset(out->mBuffers[0].mData, 0, out->mBuffers[0].mDataByteSize);   /* the BAE device hears nothing back */
+    if (!has_out && !io->to_ring) return noErr;
+    float *dst = has_out ? out->mBuffers[0].mData : NULL;
+    uint32_t out_frames = has_out ? out->mBuffers[0].mDataByteSize / 8 : UINT32_MAX;
+    if (!in || !in->mNumberBuffers || !in->mBuffers[0].mData || in->mBuffers[0].mNumberChannels != 2 ||
+        (has_out && !io->to_ring && out->mBuffers[0].mNumberChannels != 2)) {
+        if (has_out && !io->to_ring) memset(dst, 0, out->mBuffers[0].mDataByteSize);
         return noErr;
     }
     const float *src = in->mBuffers[0].mData;
     uint32_t frames = in->mBuffers[0].mDataByteSize / 8;
-    if (frames > out_frames) frames = out_frames;
+    if (!io->to_ring && frames > out_frames) frames = out_frames;
     uint32_t fs = atomic_load_explicit(&io->fs, memory_order_relaxed);
 
     /* A build for another rate is never used: drop it (and fall back to dry). */
@@ -229,10 +236,11 @@ OSStatus bae_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const AudioBu
     take_settings(io, fs);
     for (uint32_t done = 0; done < frames;) {
         uint32_t n = frames - done < io->max ? frames - done : io->max;
-        chunk(io, src + 2 * done, dst + 2 * done, n, fs);
+        if (io->to_ring) { chunk(io, src + 2 * done, io->scratch, n, fs); bae_ring_write(io->scratch, n); }
+        else chunk(io, src + 2 * done, dst + 2 * done, n, fs);
         done += n;
     }
-    if (out_frames > frames) memset(dst + 2 * frames, 0, (size_t)(out_frames - frames) * 8);
+    if (has_out && !io->to_ring && out_frames > frames) memset(dst + 2 * frames, 0, (size_t)(out_frames - frames) * 8);
     retire(io);
     atomic_store_explicit(&io->faded_out, io->g == 0.0f && !atomic_load_explicit(&io->on, memory_order_relaxed), memory_order_relaxed);
 
@@ -246,6 +254,7 @@ OSStatus bae_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const AudioBu
 }
 
 AudioDeviceIOProc bae_io_proc_ptr(void) { return bae_io_proc; }
+void bae_io_set_ring(bae_io *io, int on) { io->to_ring = on != 0; }
 
 /* ---- main-thread helpers ---- */
 

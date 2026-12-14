@@ -8,8 +8,10 @@
  *
  * Threads: the HAL's property threads take g.mu; the IO thread (GetZeroTimeStamp,
  * DoIOOperation) touches only the clock, which nothing else writes while IO runs.
- * ponytail: no volume, no controls, no IPC; a clock from mach_absolute_time at the
- * nominal rate. Anything more belongs in BAE Player. */
+ * The clock runs at nominal * (1 + ppb / 1e9). BAE Player, as BAE's own ETA sender, sets ppb
+ * through the custom property 'bppb' so apps play at the DAC's pace, as ETA's plug-in does for
+ * etad; each 16,384-frame lap takes the offset in force when it starts.
+ * ponytail: no volume, no controls; 'bppb' is the only channel to BAE Player. */
 #include <CoreAudio/AudioServerPlugIn.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
@@ -21,6 +23,8 @@ enum { kObjPlugIn = kAudioObjectPlugInObject, kObjDevice = 2, kObjStream = 3 };
 #define DEVICE_UID "com.etaaudio.bae.device"
 #define MODEL_UID  "com.etaaudio.bae.model"
 #define PERIOD     16384u   /* frames per zero timestamp */
+#define kPropPPB   'bppb'   /* custom: the clock's rate offset, parts per billion (CFNumber, SInt64) */
+#define PPB_CAP    1000000  /* +/-1000 ppm, far past any real DAC */
 
 static const Float64 kRates[] = { 44100, 48000, 88200, 96000, 176400, 192000 };
 #define NRATES (sizeof kRates / sizeof kRates[0])
@@ -31,9 +35,11 @@ static struct {
     Float64 rate;            /* under mu; changed only by PerformDeviceConfigurationChange */
     bool active;
     atomic_uint io_clients;
-    /* clock: set at StartIO and on a rate change, read on the IO thread */
+    /* clock: set at StartIO and on a rate change, advanced on the IO thread */
     double ticks_per_frame;
-    uint64_t anchor, laps;
+    double lap_host;          /* host time the current lap started (fractional ticks: no drift) */
+    uint64_t lap_sample;
+    _Atomic int64_t ppb;      /* from BAE Player ('bppb') */
 } g = { .mu = PTHREAD_MUTEX_INITIALIZER, .rate = 48000, .active = true };
 
 static AudioStreamBasicDescription asbd(Float64 rate)
@@ -54,8 +60,8 @@ static void clock_reset(Float64 rate)
     mach_timebase_info_data_t tb;
     mach_timebase_info(&tb);
     g.ticks_per_frame = 1e9 / rate * tb.denom / tb.numer;
-    g.anchor = mach_absolute_time();
-    g.laps = 0;
+    g.lap_host = (double)mach_absolute_time();
+    g.lap_sample = 0;
 }
 
 /* ---- properties ---- */
@@ -121,6 +127,15 @@ static OSStatus prop(AudioObjectID obj, const AudioObjectPropertyAddress *a, UIn
         case kAudioDevicePropertyPreferredChannelsForStereo: ARRAY(UInt32, stereo, 2);
         case kAudioDevicePropertyZeroTimeStampPeriod:  SCALAR(UInt32, PERIOD);
         case kAudioDevicePropertyClockIsStable:        SCALAR(UInt32, 1);
+        case kAudioObjectPropertyCustomPropertyInfoList: {
+            AudioServerPlugInCustomPropertyInfo info[1] = { { kPropPPB, kAudioServerPlugInCustomPropertyDataTypeCFPropertyList,
+                                                              kAudioServerPlugInCustomPropertyDataTypeNone } };
+            ARRAY(AudioServerPlugInCustomPropertyInfo, info, 1);
+        }
+        case kPropPPB: {
+            SInt64 v = atomic_load(&g.ppb);
+            SCALAR(CFPropertyListRef, out ? CFNumberCreate(NULL, kCFNumberSInt64Type, &v) : NULL);   /* the caller releases it */
+        }
         default: return kAudioHardwareUnknownPropertyError;
         }
     }
@@ -161,7 +176,7 @@ static Boolean HasProperty(AudioServerPlugInDriverRef d, AudioObjectID obj, pid_
 static OSStatus IsPropertySettable(AudioServerPlugInDriverRef d, AudioObjectID obj, pid_t pid, const AudioObjectPropertyAddress *a, Boolean *out)
 {
     if (!HasProperty(d, obj, pid, a)) return kAudioHardwareUnknownPropertyError;
-    *out = (obj == kObjDevice && a->mSelector == kAudioDevicePropertyNominalSampleRate) ||
+    *out = (obj == kObjDevice && (a->mSelector == kAudioDevicePropertyNominalSampleRate || a->mSelector == kPropPPB)) ||
            (obj == kObjStream && (a->mSelector == kAudioStreamPropertyIsActive || a->mSelector == kAudioStreamPropertyVirtualFormat ||
                                   a->mSelector == kAudioStreamPropertyPhysicalFormat));
     return 0;
@@ -200,6 +215,15 @@ static OSStatus SetPropertyData(AudioServerPlugInDriverRef d, AudioObjectID obj,
     if (obj == kObjDevice && a->mSelector == kAudioDevicePropertyNominalSampleRate) {
         if (size < sizeof(Float64)) return kAudioHardwareBadPropertySizeError;
         return request_rate(*(const Float64 *)data);
+    }
+    if (obj == kObjDevice && a->mSelector == kPropPPB) {
+        if (size < sizeof(CFPropertyListRef)) return kAudioHardwareBadPropertySizeError;
+        CFPropertyListRef v = *(const CFPropertyListRef *)data;
+        SInt64 ppb = 0;
+        if (!v || CFGetTypeID(v) != CFNumberGetTypeID() || !CFNumberGetValue((CFNumberRef)v, kCFNumberSInt64Type, &ppb))
+            return kAudioHardwareIllegalOperationError;
+        atomic_store(&g.ppb, ppb > PPB_CAP ? PPB_CAP : ppb < -PPB_CAP ? -PPB_CAP : ppb);
+        return 0;
     }
     if (obj == kObjStream && (a->mSelector == kAudioStreamPropertyVirtualFormat || a->mSelector == kAudioStreamPropertyPhysicalFormat)) {
         if (size < sizeof(AudioStreamBasicDescription)) return kAudioHardwareBadPropertySizeError;
@@ -257,15 +281,20 @@ static OSStatus StopIO(AudioServerPlugInDriverRef d, AudioObjectID dev, UInt32 c
     return 0;
 }
 
-/* One zero timestamp every PERIOD frames, on the host clock at the nominal rate. */
+/* One zero timestamp every PERIOD frames. A lap lasts PERIOD frames at nominal * (1 + ppb / 1e9),
+ * with the ppb in force when the lap starts. */
 static OSStatus GetZeroTimeStamp(AudioServerPlugInDriverRef d, AudioObjectID dev, UInt32 client, Float64 *sample, UInt64 *host, UInt64 *seed)
 {
     (void)d; (void)dev; (void)client;
-    double ticks_per_lap = g.ticks_per_frame * PERIOD;
-    uint64_t now = mach_absolute_time();
-    while ((double)g.anchor + ticks_per_lap * (double)(g.laps + 1) <= (double)now) g.laps++;
-    *sample = (Float64)(g.laps * PERIOD);
-    *host = g.anchor + (uint64_t)(ticks_per_lap * (double)g.laps);
+    double now = (double)mach_absolute_time();
+    for (;;) {
+        double lap = g.ticks_per_frame * PERIOD / (1.0 + (double)atomic_load_explicit(&g.ppb, memory_order_relaxed) * 1e-9);
+        if (g.lap_host + lap > now) break;
+        g.lap_host += lap;
+        g.lap_sample += PERIOD;
+    }
+    *sample = (Float64)g.lap_sample;
+    *host = (UInt64)g.lap_host;
     *seed = 1;
     return 0;
 }
