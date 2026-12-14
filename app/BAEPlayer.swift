@@ -675,6 +675,10 @@ struct PlayerView: View {
     @State private var showOutput = false
     @State private var showCustomize = false
     @AppStorage("toneOpen") private var toneOpen = true
+    // Each effect card folds on its header; its round button alone turns it on or off.
+    @AppStorage("bmOpen") private var bmOpen = true
+    @AppStorage("harmOpen") private var harmOpen = true
+    @AppStorage("xfOpen") private var xfOpen = true
     @State private var warnedLevel = false
     @State private var askLevel = false
 
@@ -965,20 +969,24 @@ struct PlayerView: View {
         }
     }
 
-    private func effectHeader(_ title: String, _ sub: String, _ on: Bool) -> some View {
+    /// An effect card's header: a click folds or unfolds the card (never turns the effect on or off:
+    /// that's the round button's job alone).
+    private func effectHeader(_ title: String, _ sub: String, _ on: Bool, open: Binding<Bool>) -> some View {
         HStack(spacing: 6) {
             Text(title).foregroundStyle(on ? Color.ink : Color.soft)
             if on && !sub.isEmpty { Text(sub).font(.system(size: 11.5)).foregroundStyle(Color.soft) }
             Spacer()
+            Text(open.wrappedValue ? "▾" : "▸").font(.system(size: 11)).foregroundStyle(Color.soft)
         }
+        .contentShape(Rectangle())
+        .onTapGesture { withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3)) { open.wrappedValue.toggle() } }
     }
 
     private var bmodeCard: some View {
         PathCard(lit: m.bmOn ? .glow : nil, offWire: !m.bmOn, tapBubble: { m.bmOn.toggle(); m.changed() }) {
             VStack(alignment: .leading, spacing: 0) {
-                effectHeader("B-Mode", "\(m.bmDb > 0 ? "+" : "")\(Int(m.bmDb)) dB at \(Int(m.bmHz)) Hz", m.bmOn)
-                    .contentShape(Rectangle()).onTapGesture { m.bmOn.toggle(); m.changed() }
-                if m.bmOn {
+                effectHeader("B-Mode", "\(m.bmDb > 0 ? "+" : "")\(Int(m.bmDb)) dB at \(Int(m.bmHz)) Hz", m.bmOn, open: $bmOpen)
+                if bmOpen {
                     VStack(alignment: .leading, spacing: 0) {
                         let preset = m.bmDb == 12 && [10.0, 20, 40].contains(m.bmHz) ? "\(Int(m.bmHz))" : ""
                         Pills(items: [("10", "10 Hz"), ("20", "20 Hz"), ("40", "40 Hz")],
@@ -988,7 +996,7 @@ struct PlayerView: View {
                              + (m.bmHz > 100 ? " · past the bass" : m.bmDb > 0 ? " · level \u{2212}\(Int(m.bmDb) + 2) dB" : m.bmDb < 0 ? " · bass cut" : " · flat"))
                             .font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(m.bmHz > 100 ? Color.alarm : m.bmDb < 0 ? Color.asked : Color.calm).padding(.top, 4)
-                    }.transition(.opacity.combined(with: .move(edge: .top)))
+                    }.opacity(m.bmOn ? 1 : 0.5).transition(.opacity.combined(with: .move(edge: .top)))
                 }
             }
         }
@@ -1001,9 +1009,8 @@ struct PlayerView: View {
     private var harmonicsCard: some View {
         PathCard(lit: m.harmOn ? .glow : nil, offWire: !m.harmOn, tapBubble: { m.harmOn.toggle(); m.changed() }) {
             VStack(alignment: .leading, spacing: 0) {
-                effectHeader("Harmonics", modelName + (m.drive > 0 ? " · drive +\(m.drive.formatted()) dB" : ""), m.harmOn)
-                    .contentShape(Rectangle()).onTapGesture { m.harmOn.toggle(); m.changed() }
-                if m.harmOn { VStack(alignment: .leading, spacing: 0) {
+                effectHeader("Harmonics", modelName + (m.drive > 0 ? " · drive +\(m.drive.formatted()) dB" : ""), m.harmOn, open: $harmOpen)
+                if harmOpen { VStack(alignment: .leading, spacing: 0) {
                     Picker("Model", selection: Binding(get: { m.model }, set: { m.pickModel($0) })) {
                         Section("Tubes") { ForEach(tubes, id: \.0) { Text($0.1).tag($0.0) } }
                         Section("Other") { ForEach(others, id: \.0) { Text($0.1).tag($0.0) } }
@@ -1026,7 +1033,7 @@ struct PlayerView: View {
                     let top = m.harmonics.firstIndex(of: m.harmonics.max() ?? 0) ?? 0
                     Text("Total harmonic \(String(format: "%.1f", total))%, mostly the \(["2nd", "3rd", "4th", "5th", "6th"][top]).")
                         .foregroundStyle(Color.calm).padding(.top, 6)
-                }.transition(.opacity.combined(with: .move(edge: .top))) }
+                }.opacity(m.harmOn ? 1 : 0.5).transition(.opacity.combined(with: .move(edge: .top))) }
             }
         }
     }
@@ -1034,8 +1041,8 @@ struct PlayerView: View {
     private var crossfeedCard: some View {
         PathCard(lit: m.xfOn ? .glow : nil, offWire: !m.xfOn, tapBubble: { m.xfOn.toggle(); m.changed() }) {
             VStack(alignment: .leading, spacing: 0) {
-                effectHeader("Crossfeed", m.xfMode, m.xfOn).contentShape(Rectangle()).onTapGesture { m.xfOn.toggle(); m.changed() }
-                if m.xfOn { VStack(alignment: .leading, spacing: 0) {
+                effectHeader("Crossfeed", m.xfMode, m.xfOn, open: $xfOpen)
+                if xfOpen { VStack(alignment: .leading, spacing: 0) {
                     Pills(items: feeds.map { ($0, $0.prefix(1).uppercased() + $0.dropFirst()) },
                           selection: Binding(get: { m.xfMode }, set: { m.pickFeed($0) }), onChange: {}, round: true)
                     if m.xfMode == "resistor" { ResistorDrawing(res: m.fres, src: m.fsrc, on: true) }
@@ -1056,7 +1063,7 @@ struct PlayerView: View {
                         Knob(label: "Source", value: $m.fsrc, range: -1...3, step: 1, format: { ohms[Int($0.rounded())] ?? "" }, onChange: m.changed)
                     }
                     Text("Crossfeed is on").foregroundStyle(Color.calm).padding(.top, 8)
-                }.transition(.opacity.combined(with: .move(edge: .top))) }
+                }.opacity(m.xfOn ? 1 : 0.5).transition(.opacity.combined(with: .move(edge: .top))) }
             }
         }
     }
