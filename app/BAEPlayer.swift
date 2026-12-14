@@ -736,7 +736,7 @@ struct PlayerView: View {
             Rectangle().fill(engine.state == .playing ? Color.calm : Color.groove).frame(width: 2).padding(.leading, 20).padding(.vertical, 28)
             VStack(alignment: .leading, spacing: 0) {
                 PathCard(lit: sourceLit) {
-                    HStack { Text("Apps on BAE · \(engine.rate > 0 ? "\(Int(engine.rate / 1000)) kHz" : "—")").fontWeight(.semibold); Spacer()
+                    HStack { Text("Apps on BAE · \(engine.rate > 0 ? khz(engine.rate) : "—")").fontWeight(.semibold); Spacer()
                         Text(stateText).font(.system(size: 12)).foregroundStyle(Color.soft) }
                 }.padding(.top, -8)
                 HStack {
@@ -762,7 +762,7 @@ struct PlayerView: View {
                             Text(receiverText).fontWeight(.semibold)
                             Text(showOutput ? "▾" : "▸").font(.system(size: 11)).foregroundStyle(Color.soft)
                         }.contentShape(Rectangle()).onTapGesture { showOutput.toggle() }
-                        Knob(label: "Gain", value: $m.gain, range: -20...20, step: 0.5, format: { "\($0 > 0 ? "+" : "")\($0.formatted()) dB" },
+                        Knob(label: "Gain", value: $m.gain, range: -20...20, step: 0.5, format: { $0 == 0 ? "0 dB" : "\($0 > 0 ? "+" : "")\($0.formatted()) dB" },
                              tint: m.gain > 0 ? .asked : .calm, onChange: m.changed)
                         if m.gain > 0 && !m.guardOn {
                             Text("Above 0 dB with the peak guard off, it will clip.").font(.system(size: 12)).foregroundStyle(Color.asked).padding(.top, 4)
@@ -781,10 +781,39 @@ struct PlayerView: View {
                         if engine.outTarget != 0 && engine.rate > 0 {
                             Text(outRateNote).font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
                         }
-                        Picker("Oversampling", selection: Binding(get: { m.os }, set: { m.os = $0; m.changed() })) {
-                            Text("Auto (\(engine.oversampling)x)").tag(255)
-                            Text("Off").tag(0); Text("2x").tag(1); Text("4x").tag(2); Text("8x").tag(3); Text("16x").tag(4)
-                        }.padding(.top, 10)
+                        if let line = formatLine {
+                            HStack(spacing: 10) {
+                                Text("format").foregroundStyle(Color.soft)
+                                Text(line).font(.system(size: 12, design: .monospaced))
+                            }.font(.system(size: 12)).padding(.top, 6)
+                        }
+                        if engine.outTarget != 0 {
+                            Picker("Upsampling filter", selection: $engine.filter) {
+                                Text("Linear phase").tag(0); Text("Long linear phase").tag(1); Text("Minimum phase").tag(2)
+                                Text("Sinc").tag(4)
+                            }.padding(.top, 10)
+                            Text([0: "Even ringing before and after sharp sounds; flat to 20 kHz.",
+                                  1: "Steeper and longer: keeps more of the top octave, cleaner above it.",
+                                  2: "No ringing before sharp sounds; all of it after, as in analogue filters.",
+                                  4: "Near brick-wall: flat to 21.6 kHz (at 44.1 kHz), its images 150 dB down; the longest ringing."][engine.filter] ?? "")
+                                .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
+                        }
+                        if engine.outTarget >= 64 && engine.outTarget <= 1024 {
+                            Picker("DSD modulator", selection: $engine.modulator) {
+                                Text("Standard (5th order)").tag(0); Text("Precision (7th order)").tag(1)
+                            }.padding(.top, 10)
+                            Text(engine.modulator == 0 ? "Noise pushed above the audio band from 0 Hz up."
+                                                       : "Lower noise near 20 kHz: about 18 dB at DSD64; little difference from DSD256 up.")
+                                .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
+                        }
+                        if m.toneOn && (m.harmOn || m.guardOn) {   // it changes nothing for the other effects
+                            Picker("Harmonics oversampling", selection: Binding(get: { m.os }, set: { m.os = $0; m.changed() })) {
+                                Text("Auto (\(engine.oversampling)x)").tag(255)
+                                Text("Off").tag(0); Text("2x").tag(1); Text("4x").tag(2); Text("8x").tag(3); Text("16x").tag(4)
+                            }.padding(.top, 10)
+                            Text("Extra headroom inside Harmonics and the peak guard, on top of the output rate.")
+                                .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
+                        }
                         if showOutput {
                             Text(pairingNote).foregroundStyle(Color.soft).padding(.top, 8)
                             Picker("Network", selection: $engine.iface) {
@@ -823,14 +852,32 @@ struct PlayerView: View {
     /// What the DAC gets, and why it may differ from what was asked.
     private var outRateNote: String {
         let src = engine.rate, out = engine.outRate > 0 ? engine.outRate : src
-        if engine.dacRates.isEmpty { return "Waiting for the receiver to list the DAC's rates." }
+        if engine.dacRates.isEmpty { return "Waiting for the receiver to say what the DAC takes." }
+        let fx = m.toneOn && m.anyEffect
         if engine.outKind != 0 {
-            let way = engine.outKind == 1 ? "native DSD" : "DoP (DSD inside \(khz(Float64(engine.outDSD) * (src.truncatingRemainder(dividingBy: 44100) == 0 ? 44100 : 48000) / 16)) PCM)"
-            let less = engine.outTarget > engine.outDSD ? " The DAC takes no higher DSD." : ""
-            return "\(khz(src)) → effects at \(khz(engine.outRate)) → DSD\(engine.outDSD) as \(way).\(less)"
+            let dsd = "DSD\(engine.outDSD)" + (engine.outKind == 2 ? " (as DoP)" : "")
+            let most = engine.outTarget > engine.outDSD ? " That's the highest DSD the DAC takes." : ""
+            return fx ? "Your \(khz(src)) music is upsampled to \(khz(out)) for the effects, then sent to the DAC as \(dsd).\(most)"
+                      : "Your \(khz(src)) music is sent to the DAC as \(dsd).\(most)"
         }
-        if out <= src { return "\(khz(src)) to the DAC: it takes nothing higher than the source, or nothing at the rate asked." }
-        return "\(khz(src)) → \(khz(out)) to the DAC, upsampled before the effects."
+        if out <= src { return "Sent at \(khz(src)), as it is: the DAC takes nothing higher than your music, or not the rate chosen." }
+        return fx ? "Your \(khz(src)) music is upsampled to \(khz(out)), then the effects run, then it goes to the DAC."
+                  : "Your \(khz(src)) music is upsampled to \(khz(out)) and sent to the DAC."
+    }
+
+    /// What goes on the wire, in eta-tui's words (its format_line): "DSD128 @ 5644800 Hz, native →
+    /// DSD_U32_BE", "PCM @ 352800 Hz → S32_LE". Never "bit-perfect": BAE changes the audio.
+    private var formatLine: String? {
+        let wire = engine.sender["wire_format"] as? String ?? ""
+        guard !wire.isEmpty, engine.state == .playing || engine.sender["state"] as? String == "STREAMING" else { return nil }
+        if engine.outKind != 0 {
+            let fam = engine.rate.truncatingRemainder(dividingBy: 44100) == 0 ? 44100 : 48000
+            let hz = engine.outDSD * fam
+            let name = fam == 44100 ? "DSD\(engine.outDSD)" : "DSD\(engine.outDSD) (48k)"
+            return "\(name) @ \(hz) Hz, \(engine.outKind == 1 ? "native" : "DoP") → \(wire)"
+        }
+        let hz = Int(engine.outRate > 0 ? engine.outRate : engine.rate)
+        return "PCM @ \(hz) Hz → \(wire)"
     }
 
     /// The receiver, from the sender's status (ETA's status-socket "state" and "receiver").
@@ -855,8 +902,8 @@ struct PlayerView: View {
 
     private var engineNote: String {
         switch engine.state {
-        case .playing: return "Audio engine: running · \(m.os == 255 ? engine.oversampling : 1 << m.os)x oversampling · \(String(format: "%.1f", engine.cpuPercent))% of the buffer" + (engine.guardDB > 0.05 ? " · guard \(String(format: "%.1f", engine.guardDB)) dB" : "")
-        case .idle: return "Audio engine: idle · waiting for apps to play to BAE"
+        case .playing: return "Playing through BAE" + (engine.guardDB > 0.05 ? " · peak guard holding back \(String(format: "%.1f", engine.guardDB)) dB" : "")
+        case .idle: return "Waiting for apps to play to BAE"
         case .paused(.noService): return "baed, BAE's sender, isn't running. Install eta-bae (make install)."
         case .paused(.noDriver): return "The BAE device hasn't connected to baed. Reinstall eta-bae (make install)."
         default: return "Audio engine: " + stateText

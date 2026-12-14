@@ -38,6 +38,7 @@ typedef struct {
     uint8_t tone;
     char iface[32];
     uint32_t out_hz;   /* output rate: 0 the source's, 1 the DAC's highest, else at most this; added later */
+    uint8_t filter, modulator;   /* upsampling filter, DSD modulator; added later: 0 = the first ones */
 } state;
 static state st;
 
@@ -261,6 +262,14 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
         st.out_hz = hz > 1536000 ? 1536000 : (uint32_t)hz;
         bae_src_set_target(st.out_hz);   /* the sender re-opens the stream at the new rate */
         save();
+    } else if (!strcmp(t, "filter")) {
+        st.filter = (uint8_t)xpc_dictionary_get_uint64(msg, "kind");
+        bae_src_set_filter(st.filter);
+        save();
+    } else if (!strcmp(t, "modulator")) {
+        st.modulator = (uint8_t)xpc_dictionary_get_uint64(msg, "kind");
+        bae_src_set_modulator(st.modulator);
+        save();
     } else if (!strcmp(t, "unpair")) {
         if (is_admin(p)) bae_sender_unpair();
         else xpc_dictionary_set_string(r, "error", "needs an administrator");
@@ -304,6 +313,8 @@ int main(void)
     bae_io_set_settings(io, &st.s);
     bae_src_init(shm, io);
     bae_src_set_target(st.out_hz);
+    bae_src_set_filter(st.filter);
+    bae_src_set_modulator(st.modulator);
 
     mq = dispatch_queue_create("com.etaaudio.baed", DISPATCH_QUEUE_SERIAL);
     dispatch_sync(mq, ^{ rebuild_if_needed(); });
