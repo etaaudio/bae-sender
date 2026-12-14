@@ -35,6 +35,11 @@ int main(void)
     memset(&st, 0, sizeof st);
     load();
     assert(st.s.bell == 1 && st.s.bell_hz == 3150 && st.s.bell_q == 4.2f && st.proc == 8 && !strcmp(st.iface, "en3"));
+    /* a file from a newer version (longer): not read at the wrong places, defaults instead */
+    f = fopen(STATE_FILE, "ab"); fwrite("12345678", 8, 1, f); fclose(f);
+    memset(&st, 0, sizeof st);
+    load();
+    assert(st.s.bell == 0 && st.s.bmode_hz == 20 && st.iface[0] == 0 && st.tone == 1);   /* defaults */
     remove(STATE_FILE);
     puts("test_state: ok");
     return 0;

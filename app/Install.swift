@@ -8,7 +8,7 @@ import Foundation
 
 @MainActor
 final class SystemParts: ObservableObject {
-    enum State: Equatable { case ok, missing, outdated, notInApplications }
+    enum State: Equatable { case ok, missing, outdated, newerInstalled, notInApplications }
 
     @Published private(set) var state: State = .ok
     @Published private(set) var busy = false
@@ -24,6 +24,9 @@ final class SystemParts: ObservableObject {
     /// (byte for byte: a rebuild at the same version counts), otherwise ok.
     func refresh() {
         let fm = FileManager.default
+        // Build numbers (seconds since 1970 at `make app`): never offer to install parts older than the
+        // installed ones. An older BAE Player once "updated" to its older baed, which misread newer settings.
+        let mine = Self.build(bundled.appendingPathComponent("build")), theirs = Self.build(Self.support.appendingPathComponent("build"))
         let installed = [
             (bundled.appendingPathComponent("baed"), Self.support.appendingPathComponent("baed")),
             (bundled.appendingPathComponent(Self.driverBinary), URL(fileURLWithPath: "/Library/Audio/Plug-Ins/HAL/\(Self.driverBinary)")),
@@ -32,11 +35,17 @@ final class SystemParts: ObservableObject {
         if installed.contains(where: { !fm.fileExists(atPath: $0.1.path) }) || !jobThere {
             // Only from Applications: installing from the DMG would leave the app on a disk image.
             state = Bundle.main.bundlePath.hasPrefix("/Volumes/") ? .notInApplications : .missing
+        } else if let mine, let theirs, mine < theirs {
+            state = .newerInstalled
         } else if installed.contains(where: { fm.contentsEqual(atPath: $0.0.path, andPath: $0.1.path) == false }) {
             state = .outdated
         } else {
             state = .ok
         }
+    }
+
+    private static func build(_ url: URL) -> Int? {
+        (try? String(contentsOf: url, encoding: .utf8)).flatMap { Int($0.trimmingCharacters(in: .whitespacesAndNewlines)) }
     }
 
     func install() {
