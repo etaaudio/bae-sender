@@ -130,7 +130,16 @@ final class AudioEngine: ObservableObject {
     @Published private(set) var activeIface = ""
     @Published private(set) var outRate: Float64 = 0
 
-    private let conn = xpc_connection_create_mach_service("com.etaaudio.baed.app", nil, 0)
+    private var conn = AudioEngine.connect()
+
+    /// A connection to baed. One made while baed's job was unregistered (an update swaps its files)
+    /// is invalid for good, so a failed status request makes a new one (tick).
+    private static func connect() -> xpc_connection_t {
+        let c = xpc_connection_create_mach_service("com.etaaudio.baed.app", nil, 0)
+        xpc_connection_set_event_handler(c) { _ in }   // errors show up as failed status requests
+        xpc_connection_resume(c)
+        return c
+    }
     private var settings = bae_settings()
     private var toneOn = true
     private var timers: [Timer] = []
@@ -138,8 +147,6 @@ final class AudioEngine: ObservableObject {
 
     init() {
         bae_settings_default(&settings)
-        xpc_connection_set_event_handler(conn) { _ in }   // errors show up as failed status requests
-        xpc_connection_resume(conn)
         var a = addr(kAudioHardwarePropertyDefaultOutputDevice)
         AudioObjectAddPropertyListenerBlock(system, &a, DispatchQueue.main) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.refreshChosen() }
@@ -183,6 +190,8 @@ final class AudioEngine: ObservableObject {
         guard xpc_get_type(r) == XPC_TYPE_DICTIONARY, let c = xpc_dictionary_get_string(r, "json"),
               let j = try? JSONSerialization.jsonObject(with: Data(String(cString: c).utf8)) as? [String: Any] else {
             state = .paused(.noService)
+            xpc_connection_cancel(conn)
+            conn = Self.connect()   // try afresh next second
             pushed = false   // baed comes back with what it saved; BAE Player's may be newer
             return
         }
