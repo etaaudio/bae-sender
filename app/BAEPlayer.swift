@@ -814,7 +814,11 @@ struct PlayerView: View {
                                 Text("DSD\(n)" + (how == 1 ? "" : how == 2 ? " (DoP)" : " (the DAC doesn't take it)")).tag(n)
                             }
                         }.padding(.top, 10)
-                        if engine.outTarget != 0 && engine.rate > 0 {
+                        Picker("Processing rate", selection: $engine.processing) {
+                            Text("Same as output").tag(1)
+                            Text("2× source").tag(2); Text("4× source").tag(4); Text("8× source").tag(8); Text("16× source").tag(16)
+                        }.padding(.top, 10)
+                        if (engine.outTarget != 0 || engine.processing > 1) && engine.rate > 0 {
                             Text(outRateNote).font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
                         }
                         if let line = formatLine {
@@ -823,7 +827,7 @@ struct PlayerView: View {
                                 Text(line).font(.system(size: 12, design: .monospaced))
                             }.font(.system(size: 12)).padding(.top, 6)
                         }
-                        if engine.outTarget != 0 {
+                        if engine.outTarget != 0 || engine.processing > 1 {
                             Picker("Upsampling filter", selection: $engine.filter) {
                                 Text("Linear phase").tag(0); Text("Long linear phase").tag(1); Text("Minimum phase").tag(2)
                                 Text("Sinc").tag(4)
@@ -847,7 +851,7 @@ struct PlayerView: View {
                                 Text("Auto (\(engine.oversampling)x)").tag(255)
                                 Text("Off").tag(0); Text("2x").tag(1); Text("4x").tag(2); Text("8x").tag(3); Text("16x").tag(4)
                             }.padding(.top, 10)
-                            Text("Extra headroom inside Harmonics and the peak guard, on top of the output rate.")
+                            Text("Room above 20 kHz for the harmonics Harmonics and the peak guard create, so they don't fold back as aliasing. B-Mode, Crossfeed and Gain create none, so they don't need it.")
                                 .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
                         }
                         if showOutput {
@@ -886,19 +890,25 @@ struct PlayerView: View {
     }
 
     /// What the DAC gets, and why it may differ from what was asked.
+    /// What happens to the music: upsampled for the effects (the processing rate, out), filtered down if
+    /// that's above what's sent (the stage rate), then sent as PCM or DSD.
     private var outRateNote: String {
-        let src = engine.rate, out = engine.outRate > 0 ? engine.outRate : src
-        if engine.dacRates.isEmpty { return "Waiting for the receiver to say what the DAC takes." }
+        let src = engine.rate, fxRate = engine.outRate > 0 ? engine.outRate : src
+        let sent = engine.stageRate > 0 ? engine.stageRate : fxRate
+        if engine.dacRates.isEmpty && engine.outTarget != 0 { return "Waiting for the receiver to say what the DAC takes." }
         let fx = m.toneOn && m.anyEffect
+        let down = fx && fxRate > sent ? ", then filtered back down" : ""
         if engine.outKind != 0 {
             let dsd = "DSD\(engine.outDSD)" + (engine.outKind == 2 ? " (as DoP)" : "")
             let most = engine.outTarget > engine.outDSD ? " That's the highest DSD the DAC takes." : ""
-            return fx ? "Your \(khz(src)) music is upsampled to \(khz(out)) for the effects, then sent to the DAC as \(dsd).\(most)"
+            return fx ? "Your \(khz(src)) music is upsampled to \(khz(fxRate)) for the effects\(down), then sent to the DAC as \(dsd).\(most)"
                       : "Your \(khz(src)) music is sent to the DAC as \(dsd).\(most)"
         }
-        if out <= src { return "Sent at \(khz(src)), as it is: the DAC takes nothing higher than your music, or not the rate chosen." }
-        return fx ? "Your \(khz(src)) music is upsampled to \(khz(out)), then the effects run, then it goes to the DAC."
-                  : "Your \(khz(src)) music is upsampled to \(khz(out)) and sent to the DAC."
+        if fx && fxRate > src {
+            return "Your \(khz(src)) music is upsampled to \(khz(fxRate)) for the effects" + (fxRate > sent ? ", then filtered to \(khz(sent)) for the DAC." : ", then sent to the DAC at that rate.")
+        }
+        if sent <= src { return "Sent at \(khz(src)), as it is: the DAC takes nothing higher than your music, or not the rate chosen." }
+        return "Your \(khz(src)) music is upsampled to \(khz(sent)) and sent to the DAC."
     }
 
     /// What goes on the wire, in eta-tui's words (its format_line): "DSD128 @ 5644800 Hz, native →
@@ -912,7 +922,7 @@ struct PlayerView: View {
             let name = fam == 44100 ? "DSD\(engine.outDSD)" : "DSD\(engine.outDSD) (48k)"
             return "\(name) @ \(hz) Hz, \(engine.outKind == 1 ? "native" : "DoP") → \(wire)"
         }
-        let hz = Int(engine.outRate > 0 ? engine.outRate : engine.rate)
+        let hz = Int(engine.stageRate > 0 ? engine.stageRate : engine.outRate > 0 ? engine.outRate : engine.rate)
         return "PCM @ \(hz) Hz → \(wire)"
     }
 

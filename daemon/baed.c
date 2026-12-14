@@ -39,6 +39,7 @@ typedef struct {
     char iface[32];
     uint32_t out_hz;   /* output rate: 0 the source's, 1 the DAC's highest, else at most this; added later */
     uint8_t filter, modulator;   /* upsampling filter, DSD modulator; added later: 0 = the first ones */
+    uint8_t proc;                /* processing rate: times the source; added later: 0 = off */
 } state;
 static state st;
 
@@ -197,8 +198,8 @@ static char *status_json(void)
         snprintf(rates + strlen(rates), sizeof rates - strlen(rates), "%s%u", i ? "," : "", list[i]);
     strlcat(rates, "]", sizeof rates);
     char *j = NULL;
-    asprintf(&j, "{\"attached\":%s,\"rate\":%u,\"out_rate\":%u,\"target\":%u,\"dac_rates\":%s,\"dsd\":[%u,%u,%u,%u,%u],\"out_kind\":%u,\"out_dsd\":%u,\"running\":%s,\"tone\":%s,\"cpu\":%.2f,\"guard_db\":%.2f,\"iface\":\"%s\",\"active_iface\":\"%s\",\"sender\":%s}",
-             attaches ? "true" : "false", atomic_load(&shm->rate), bae_src_out_rate(), st.out_hz, rates, how[0], how[1], how[2], how[3], how[4], kind, dsd, atomic_load(&shm->running) ? "true" : "false",
+    asprintf(&j, "{\"attached\":%s,\"rate\":%u,\"out_rate\":%u,\"stage_rate\":%u,\"proc\":%u,\"target\":%u,\"dac_rates\":%s,\"dsd\":[%u,%u,%u,%u,%u],\"out_kind\":%u,\"out_dsd\":%u,\"running\":%s,\"tone\":%s,\"cpu\":%.2f,\"guard_db\":%.2f,\"iface\":\"%s\",\"active_iface\":\"%s\",\"sender\":%s}",
+             attaches ? "true" : "false", atomic_load(&shm->rate), bae_src_out_rate(), bae_src_stage_rate(), st.proc ? st.proc : 1, st.out_hz, rates, how[0], how[1], how[2], how[3], how[4], kind, dsd, atomic_load(&shm->running) ? "true" : "false",
              st.tone ? "true" : "false", s.period_ns > 0 ? s.avg_ns / s.period_ns * 100 : 0, s.guard_db_max, st.iface, cur, snd);
     return j;
 }
@@ -269,6 +270,11 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
     } else if (!strcmp(t, "modulator")) {
         st.modulator = (uint8_t)xpc_dictionary_get_uint64(msg, "kind");
         bae_src_set_modulator(st.modulator);
+    bae_src_set_processing(st.proc);
+        save();
+    } else if (!strcmp(t, "proc")) {
+        st.proc = (uint8_t)xpc_dictionary_get_uint64(msg, "kind");
+        bae_src_set_processing(st.proc);
         save();
     } else if (!strcmp(t, "unpair")) {
         if (is_admin(p)) bae_sender_unpair();
