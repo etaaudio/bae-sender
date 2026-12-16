@@ -10,6 +10,7 @@
 #include "bae_shm.h"
 #include "io.h"
 #include "sender.h"
+#include <ctype.h>
 #include <dispatch/dispatch.h>
 #include <ifaddrs.h>
 #include <membership.h>
@@ -160,7 +161,7 @@ static int candidates(char out[][32], int max)
 
 static bool sender_state_is(const char *want)
 {
-    static char j[4096];
+    static char j[16384];
     if (!bae_sender_status(j, sizeof j)) return !strcmp(want, "");
     char key[48];
     snprintf(key, sizeof key, "\"state\":\"%s\"", want);
@@ -199,6 +200,33 @@ static void restart_sender(void)
     else start_on(st.iface);
 }
 
+/* Text for the sender's commands, from BAE Player: no control characters, quotes or backslashes (it goes back
+ * out in status JSON; receiver names may have spaces and UTF-8), `n` items split by `sep`, each 1 to 64 bytes. */
+static bool clean_list(const char *v, char sep, int min, int max)
+{
+    if (!v) return false;
+    int n = 0, len = 0;
+    for (const char *c = v;; c++) {
+        if (!*c || *c == sep) {
+            if (len == 0 || len > 64) return !*c && n == 0 && min == 0 && c == v;   /* "" only when allowed */
+            n++; len = 0;
+            if (!*c) break;
+            continue;
+        }
+        unsigned char u = (unsigned char)*c;
+        if (u < 0x20 || u == 0x7f || u == '"' || u == '\\') return false;
+        len++;
+    }
+    return n >= min && n <= max;
+}
+
+static bool is_hex32(const char *v)
+{
+    if (!v || strlen(v) != 32) return false;
+    for (int i = 0; i < 32; i++) if (!isxdigit((unsigned char)v[i])) return false;
+    return true;
+}
+
 /* unpair: root or a member of admin (gid 80), as etad does for pair_reset. */
 static bool is_admin(xpc_connection_t p)
 {
@@ -212,8 +240,9 @@ static bool is_admin(xpc_connection_t p)
 
 static char *status_json(void)
 {
-    static char snd[4096];
+    static char snd[16384], peers[8192];
     if (!bae_sender_status(snd, sizeof snd)) snprintf(snd, sizeof snd, "null");
+    if (!bae_sender_peers(peers, sizeof peers)) snprintf(peers, sizeof peers, "null");
     bae_io_stats s;
     bae_io_read_stats(io, &s, 1);
     uint32_t list[16], how[5], kind, dsd, n = bae_src_dac_rates(list, 16, how);
@@ -225,9 +254,9 @@ static char *status_json(void)
     uint32_t sc[3];
     bae_io_settings_counts(io, sc);
     char *j = NULL;
-    asprintf(&j, "{\"attached\":%s,\"rate\":%u,\"out_rate\":%u,\"stage_rate\":%u,\"proc\":%u,\"target\":%u,\"dac_rates\":%s,\"dsd\":[%u,%u,%u,%u,%u],\"out_kind\":%u,\"out_dsd\":%u,\"running\":%s,\"tone\":%s,\"cpu\":%.2f,\"guard_db\":%.2f,\"settings\":[%u,%u,%u,%u],\"iface\":\"%s\",\"active_iface\":\"%s\",\"sender\":%s}",
+    asprintf(&j, "{\"attached\":%s,\"rate\":%u,\"out_rate\":%u,\"stage_rate\":%u,\"proc\":%u,\"target\":%u,\"dac_rates\":%s,\"dsd\":[%u,%u,%u,%u,%u],\"out_kind\":%u,\"out_dsd\":%u,\"running\":%s,\"tone\":%s,\"cpu\":%.2f,\"guard_db\":%.2f,\"settings\":[%u,%u,%u,%u],\"iface\":\"%s\",\"active_iface\":\"%s\",\"sender\":%s,\"peers\":%s}",
              attaches ? "true" : "false", atomic_load(&shm->rate), bae_src_out_rate(), bae_src_stage_rate(), st.proc ? st.proc : 1, st.out_hz, rates, how[0], how[1], how[2], how[3], how[4], kind, dsd, atomic_load(&shm->running) ? "true" : "false",
-             st.tone ? "true" : "false", s.period_ns > 0 ? s.avg_ns / s.period_ns * 100 : 0, s.guard_db_max, settings_rx, sc[0], sc[1], sc[2], st.iface, cur, snd);
+             st.tone ? "true" : "false", s.period_ns > 0 ? s.avg_ns / s.period_ns * 100 : 0, s.guard_db_max, settings_rx, sc[0], sc[1], sc[2], st.iface, cur, snd, peers);
     return j;
 }
 
@@ -304,6 +333,14 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
         st.proc = (uint8_t)xpc_dictionary_get_uint64(msg, "kind");
         bae_src_set_processing(st.proc);
         save();
+    } else if (!strcmp(t, "rx_pair") || !strcmp(t, "rx_output") || !strcmp(t, "group")) {
+        /* who plays where: administrators, as etad's socket (and unpair) */
+        const char *v = xpc_dictionary_get_string(msg, "value");
+        if (!is_admin(p)) xpc_dictionary_set_string(r, "error", "needs an administrator");
+        else if (!strcmp(t, "rx_pair")) { if (is_hex32(v)) bae_sender_rx_pair(v); else xpc_dictionary_set_string(r, "error", "rx_pair: a DEVICE_ID, 32 hex digits"); }
+        else if (!strcmp(t, "rx_output")) { if (clean_list(v, ' ', 1, 4)) bae_sender_rx_output(v); else xpc_dictionary_set_string(r, "error", "rx_output: 1 to 4 ids, space-separated"); }
+        else if (clean_list(v, ',', 0, 8)) bae_sender_group(v);
+        else xpc_dictionary_set_string(r, "error", "group: up to 8 receivers, comma-separated");
     } else if (!strcmp(t, "unpair")) {
         if (is_admin(p)) bae_sender_unpair();
         else xpc_dictionary_set_string(r, "error", "needs an administrator");

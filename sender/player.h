@@ -9,6 +9,7 @@
 static inline void player_init(void) {}
 static inline bool player_want(eta_phys *phys, uint32_t *rate) { (void)phys; (void)rate; return false; }
 static inline void player_dop(void) {}
+static inline void player_dsd_changed(void) {}
 static inline void player_unplayable(const char *why) { (void)why; }
 static inline uint32_t player_read(uint8_t *out, uint32_t frames) { (void)out; (void)frames; return 0; }
 static inline void player_json(char *out, size_t cap) { if (cap) { out[0] = 0; if (cap > 4) { out[0] = 'n'; out[1] = 'u'; out[2] = 'l'; out[3] = 'l'; out[4] = 0; } } }

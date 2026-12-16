@@ -8,7 +8,7 @@ static int check_common(const uint8_t *buf, size_t len)
     if (buf[2] != ETA_VERSION) return -ETA_EVERSION;
     switch (buf[3]) {
     case ETA_T_AUDIO: case ETA_T_HELLO: case ETA_T_CAPS: case ETA_T_OPEN:
-    case ETA_T_OPEN_OK: case ETA_T_CLOSE: case ETA_T_PROBE: case ETA_T_PROBE_OK: case ETA_T_SET:
+    case ETA_T_OPEN_OK: case ETA_T_CLOSE: case ETA_T_PROBE: case ETA_T_PROBE_OK: case ETA_T_SET: case ETA_T_SYNC:
     case ETA_T_STATUS: case ETA_T_ERROR:
         return 0;
     default:                       /* 0x00 reserved, NACK not used in v1 */
