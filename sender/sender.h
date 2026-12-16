@@ -11,7 +11,15 @@ int bae_sender_start(const char *ifname, const char *device_id_file);
 void bae_sender_stop(void);
 /* The sender's latest status as JSON (ETA's status-socket sender fields); "" before the first. */
 size_t bae_sender_status(char *out, size_t cap);
+/* Its `peers` JSON: the paired receiver(s) and receivers heard ("seen"), to pick a group from. */
+size_t bae_sender_peers(char *out, size_t cap);
 void bae_sender_unpair(void);
+/* ETA status-socket commands, checked by the caller: `rx pair <32 hex>` (revision 1.8), `rx output <id> ...`
+ * (1 to 4 ids from rx_outputs, space-separated; revision 1.10), `group <a,b,...>` (up to 8 names or
+ * DEVICE_IDs, the first leading; "" plays to one receiver; revision 1.9). The sender takes each once. */
+void bae_sender_rx_pair(const char *hex);
+void bae_sender_rx_output(const char *ids);
+void bae_sender_group(const char *list);
 void bae_sender_set_rx_buffer(uint32_t ms);
 
 /* The BAE device, as the sender's source (source_bae.c): the driver's memory and the effects. */

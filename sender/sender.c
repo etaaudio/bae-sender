@@ -17,10 +17,13 @@ int eta_send_main(int argc, char **argv);
 void eta_send_stop(void);
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
-static char status_json[4096], iface[64], idfile[1024];
+static char status_json[16384], peers_json[8192], iface[64], idfile[1024];   /* ETA's own sizes */
 static pthread_t thread;
 static _Atomic int running, stopping, unpair_asked;
 static _Atomic uint32_t rx_buffer_asked;
+/* Text requests from baed (validated there), taken once by the sender's loop; "" = none. */
+static char pair_asked[2 * ETA_DEVID_LEN + 1], output_asked[4 * 66], group_asked[8 * 66];
+static bool group_set;   /* "" is a request too: one receiver */
 
 /* The name the receiver lists this sender by (HELLO's NAME): "BAE on <Computer Name>", the Mac's own
  * name from System Settings > General > Sharing, so its pairing list tells BAE from the Mac's ETA
@@ -42,14 +45,27 @@ const char *status_default_path(void) { return ""; }
 int status_start(const char *path) { (void)path; return 0; }
 void status_publish(const char *status, const char *peers, const char *interfaces)
 {
-    (void)peers; (void)interfaces;
+    (void)interfaces;
     pthread_mutex_lock(&mu);
     snprintf(status_json, sizeof status_json, "%s", status);
+    snprintf(peers_json, sizeof peers_json, "%s", peers);
     pthread_mutex_unlock(&mu);
 }
 bool status_take_unpair(void) { return atomic_exchange(&unpair_asked, 0); }
 uint32_t status_take_cycle(void) { return 0; }
 uint32_t status_take_rx_buffer(void) { return atomic_exchange(&rx_buffer_asked, 0); }
+int status_take_dsd(void) { return -1; }
+static bool take(char *box, bool *set, char *out, size_t cap)
+{
+    pthread_mutex_lock(&mu);
+    bool got = set ? *set : box[0] != 0;
+    if (got) { snprintf(out, cap, "%s", box); box[0] = 0; if (set) *set = false; }
+    pthread_mutex_unlock(&mu);
+    return got;
+}
+bool status_take_rx_pair(char out[2 * ETA_DEVID_LEN + 1]) { return take(pair_asked, NULL, out, 2 * ETA_DEVID_LEN + 1); }
+bool status_take_rx_output(char *out, size_t cap) { return take(output_asked, NULL, out, cap); }
+bool status_take_group(char *out, size_t cap) { return take(group_asked, &group_set, out, cap); }
 
 /* ---- the thread: run eta-send; if it returns (the interface went, a fault), start again ---- */
 static void *run(void *arg)
@@ -88,7 +104,7 @@ void bae_sender_stop(void)
     pthread_join(thread, NULL);
     atomic_store(&running, 0);
     pthread_mutex_lock(&mu);
-    status_json[0] = 0;
+    status_json[0] = peers_json[0] = 0;
     pthread_mutex_unlock(&mu);
 }
 
@@ -100,5 +116,23 @@ size_t bae_sender_status(char *out, size_t cap)
     return n;
 }
 
+size_t bae_sender_peers(char *out, size_t cap)
+{
+    pthread_mutex_lock(&mu);
+    size_t n = (size_t)snprintf(out, cap, "%s", peers_json);
+    pthread_mutex_unlock(&mu);
+    return n;
+}
+
 void bae_sender_unpair(void) { atomic_store(&unpair_asked, 1); }
 void bae_sender_set_rx_buffer(uint32_t ms) { atomic_store(&rx_buffer_asked, ms); }
+static void put(char *box, size_t cap, bool *set, const char *v)
+{
+    pthread_mutex_lock(&mu);
+    snprintf(box, cap, "%s", v);
+    if (set) *set = true;
+    pthread_mutex_unlock(&mu);
+}
+void bae_sender_rx_pair(const char *hex) { put(pair_asked, sizeof pair_asked, NULL, hex); }
+void bae_sender_rx_output(const char *ids) { put(output_asked, sizeof output_asked, NULL, ids); }
+void bae_sender_group(const char *list) { put(group_asked, sizeof group_asked, &group_set, list); }
