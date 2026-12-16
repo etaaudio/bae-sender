@@ -31,8 +31,7 @@ for f in "$SUPPORT/baed" "$DRIVER/Contents/MacOS/BAE"; do
 done
 if wait_for 20 grep -q "baed: running" "$LOG"; then ok "baed runs"
 else fail "baed didn't start within 20 s"; launchctl print system/com.etaaudio.baed | head -20; tail -20 "$LOG"; fi
-# The sender makes it once it starts on a network interface, after "running".
-if wait_for 20 test -s "$SUPPORT/device_id"; then ok "baed's sender made its DEVICE_ID"; else fail "no DEVICE_ID within 20 s"; tail -20 "$LOG"; fi
+# ponytail: no DEVICE_ID or sender check: a fresh install waits for BAE Player to choose the network.
 # Something has to open Core Audio before it loads plug-ins.
 if wait_for 30 sh -c 'system_profiler SPAudioDataType >/dev/null; pgrep -f "Core Audio Driver \(BAE.driver\)"'; then ok "Core Audio loaded the driver"
 else fail "no Core Audio Driver (BAE.driver) within 30 s"; log show --last 2m --predicate 'process == "coreaudiod"' 2>/dev/null | grep -i BAE | tail -20; fi
