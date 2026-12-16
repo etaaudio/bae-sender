@@ -908,6 +908,10 @@ static void on_error(member *m, const tlvs *t, uint64_t now)
         m->max_packet = 0;
         if (m->st == STREAMING) member_stop(m, now, READY); else go(m, READY);
         break;
+    case ETA_ERR_BAD_SETTING:   /* eta-bae: a refused SET (rx pair, rx output, rx buffer) changes nothing (SPEC 7.4): no FAULT, the stream plays on */
+        snprintf(m->last_error, sizeof m->last_error, "receiver refused the setting: %.*s",
+                 has(t, ETA_TAG_ERROR_TEXT, 0) ? (int)t->n[ETA_TAG_ERROR_TEXT] : 0, (const char *)t->v[ETA_TAG_ERROR_TEXT]);
+        break;
     default:                          if (m->st == STREAMING) member_stop(m, now, FAULT); else go(m, FAULT); break;
     }
 }
