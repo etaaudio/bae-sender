@@ -12,7 +12,7 @@ SUPPORT="/Library/Application Support/BAE"
 DRIVER=/Library/Audio/Plug-Ins/HAL/BAE.driver
 LOG=/Library/Logs/BAE/baed.log
 [ -e "$SUPPORT" ] && [ -z "${CI:-}" ] && { echo "BAE is installed here; this test would remove it (CI=1 to go ahead)"; exit 1; }
-cd "$(dirname "$0")/.."
+cd "$(dirname "$0")/.." || exit 1
 fails=0
 ok()   { echo "ok: $1"; }
 fail() { echo "FAIL: $1"; fails=$((fails + 1)); }
