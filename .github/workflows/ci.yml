@@ -1,0 +1,16 @@
+# Builds everything (driver, baed, BAE Player) and runs the tests on every PR and push to main.
+# SPDX-License-Identifier: MPL-2.0
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+jobs:
+  macos:
+    runs-on: macos-15   # Apple silicon, as BAE targets arm64
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-apple-darwin && rustup component add clippy
+      - run: make all
+      - run: make check
+      - run: make lint
