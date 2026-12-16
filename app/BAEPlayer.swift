@@ -1040,7 +1040,8 @@ struct PlayerView: View {
     /// Who we play to now, in order (the first leads): the group's selections, or the one paired receiver.
     private var groupIDs: [String] {
         if let gr = engine.sender["group"] as? [[String: Any]] { return gr.compactMap { $0["select"] as? String } }
-        if let p = engine.peers["paired"] as? [String: Any], let id = p["id"] as? String { return [id] }
+        // peers' "paired" id is the receiver's address; `group` matches a DEVICE_ID or name, so use "group"'s
+        if let p = (engine.peers["group"] as? [[String: Any]])?.first, let id = p["id"] as? String { return [id] }
         return []
     }
 
@@ -1049,7 +1050,7 @@ struct PlayerView: View {
         var rows: [Rx] = []
         if let gr = engine.sender["group"] as? [[String: Any]] {
             rows = gr.map { Rx(id: $0["select"] as? String ?? "", name: ($0["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? $0["select"] as? String ?? "", member: $0) }
-        } else if let p = engine.peers["paired"] as? [String: Any], let id = p["id"] as? String {
+        } else if let p = (engine.peers["group"] as? [[String: Any]])?.first, let id = p["id"] as? String {
             rows = [Rx(id: id, name: (p["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id, member: nil)]
         }
         let have = Set(rows.map(\.id) + ((engine.sender["group"] as? [[String: Any]])?.compactMap { $0["id"] as? String } ?? []))
