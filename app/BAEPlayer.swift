@@ -380,8 +380,8 @@ struct NotchGraph: View {
     var body: some View {
         GeometryReader { g in
             let w = g.size.width, h = g.size.height
-            let x = { (f: Double) in w * log(f / Self.lo) / log(Self.hi / Self.lo) }
-            let y = { (d: Double) in h / 2 - d / Self.range * (h / 2 - 8) }
+            let x = { (f: Double) -> CGFloat in w * CGFloat(log(f / Self.lo) / log(Self.hi / Self.lo)) }
+            let y = { (d: Double) -> CGFloat in h / 2 - CGFloat(d / Self.range) * (h / 2 - 8) }
             ZStack(alignment: .topLeading) {
                 Canvas { c, _ in
                     for f in [100.0, 1000, 10000] {   // decades
