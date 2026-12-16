@@ -952,6 +952,7 @@ struct PlayerView: View {
                         }
                         if showOutput {
                             Text(pairingNote).foregroundStyle(Color.soft).padding(.top, 8)
+                            receivers
                             Picker("Network", selection: $engine.iface) {
                                 Text(engine.activeIface.isEmpty ? "Automatic" : "Automatic (\(engine.activeIface))").tag("auto")
                                 ForEach(Array(Set(linkLocalInterfaces() + [engine.iface]).subtracting(["auto"])).sorted(), id: \.self) { Text($0).tag($0) }
@@ -1031,6 +1032,91 @@ struct PlayerView: View {
         case "READY", "PROBING", "OPENING", "CLOSING": return "\(name) · ready"
         case "": return "ETA receiver · starting"
         default: return "ETA receiver · looking"
+        }
+    }
+
+    private struct Rx: Identifiable { let id: String; let name: String; let member: [String: Any]? }
+
+    /// Who we play to now, in order (the first leads): the group's selections, or the one paired receiver.
+    private var groupIDs: [String] {
+        if let gr = engine.sender["group"] as? [[String: Any]] { return gr.compactMap { $0["select"] as? String } }
+        if let p = engine.peers["paired"] as? [String: Any], let id = p["id"] as? String { return [id] }
+        return []
+    }
+
+    /// Receivers: the group's members (or the paired one), then the others heard.
+    private var receiverRows: [Rx] {
+        var rows: [Rx] = []
+        if let gr = engine.sender["group"] as? [[String: Any]] {
+            rows = gr.map { Rx(id: $0["select"] as? String ?? "", name: ($0["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? $0["select"] as? String ?? "", member: $0) }
+        } else if let p = engine.peers["paired"] as? [String: Any], let id = p["id"] as? String {
+            rows = [Rx(id: id, name: (p["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id, member: nil)]
+        }
+        let have = Set(rows.map(\.id) + ((engine.sender["group"] as? [[String: Any]])?.compactMap { $0["id"] as? String } ?? []))
+        for s in engine.peers["seen"] as? [[String: Any]] ?? [] {
+            guard let id = s["id"] as? String, !have.contains(id) else { continue }
+            rows.append(Rx(id: id, name: (s["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id, member: nil))
+        }
+        return rows
+    }
+
+    /// A group member's role and sync, as ETA Player shows it.
+    private func roleText(_ m: [String: Any]) -> String {
+        let role = m["role"] as? String ?? ""
+        var t = role == "leader" ? "leads" : role
+        if role == "follower", let e = (m["sync_error_us"] as? NSNumber)?.doubleValue { t += String(format: " · %+.0f µs", e) }
+        if let s = (m["slips"] as? NSNumber)?.intValue, s > 0 { t += " · \(s) slips" }
+        if let err = m["last_error"] as? String { t += " · \(err)" }
+        return t
+    }
+
+    /// ETA Player's Receivers list: tick receivers to play together (beta, the first ticked leads the clock);
+    /// the first one's DACs under it (tick several to play them in sync); senders waiting to pair, with Allow.
+    @ViewBuilder private var receivers: some View {
+        let ids = groupIDs, rows = receiverRows
+        let outs = (engine.sender["rx_outputs"] as? [[String: Any]] ?? []).compactMap { o -> (id: String, name: String, on: Bool, leads: Bool)? in
+            guard let id = o["id"] as? String else { return nil }
+            return (id, (o["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id, o["current"] as? Bool == true, o["leader"] as? Bool == true)
+        }
+        let playing = outs.filter(\.on).sorted { $0.leads && !$1.leads }.map(\.id)
+        Text("RECEIVERS").font(monoLabel).tracking(1.7).foregroundStyle(Color.soft).padding(.top, 12)
+        if rows.isEmpty { Text("None heard yet.").foregroundStyle(Color.soft).padding(.top, 4) }
+        ForEach(Array(rows.enumerated()), id: \.element.id) { i, r in
+            let on = ids.contains(r.id)
+            HStack {
+                Toggle(r.name, isOn: Binding(get: { on }, set: { want in
+                    engine.setGroup(want ? ids + [r.id] : ids.filter { $0 != r.id })
+                })).disabled(on && ids.count == 1)   // always one receiver; unpair moves BAE to another
+                Spacer()
+                if let m = r.member, ids.count > 1 { Text(roleText(m)).font(.system(size: 12)).foregroundStyle(Color.soft) }
+            }.padding(.top, 4)
+            if i == 0 && on {
+                ForEach(outs, id: \.id) { o in
+                    HStack {
+                        Toggle(o.name, isOn: Binding(get: { o.on }, set: { want in
+                            engine.setOutputs(want ? playing + [o.id] : playing.filter { $0 != o.id })
+                        })).disabled(o.on && playing.count == 1 || !o.on && playing.count >= 4)
+                        Spacer()
+                        if o.leads && playing.count > 1 { Text("leads").font(.system(size: 12)).foregroundStyle(Color.soft) }
+                    }.padding(.leading, 20).padding(.top, 2)
+                }
+            }
+        }
+        if ids.count > 1 {
+            Text("Playing together is beta: the first ticked leads the clock, the others hold its timing.")
+                .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
+        }
+        let waiting = engine.sender["rx_waiting"] as? [[String: Any]] ?? []
+        if !waiting.isEmpty {
+            Text("WAITING TO PAIR").font(monoLabel).tracking(1.7).foregroundStyle(Color.soft).padding(.top, 12)
+            ForEach(waiting.indices, id: \.self) { i in
+                let w = waiting[i], id = w["id"] as? String ?? ""
+                HStack {
+                    Text((w["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id)
+                    Spacer()
+                    Button("Allow") { engine.allowPair(id) }
+                }.padding(.top, 4)
+            }
         }
     }
 

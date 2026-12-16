@@ -10,6 +10,15 @@
 
 int main(void)
 {
+    /* the sender's commands from BAE Player (rx_output, group, rx_pair): what goes through */
+    assert(clean_list("hw:CARD=Max,DEV=0", ' ', 1, 4) && clean_list("a b c d", ' ', 1, 4) && !clean_list("a b c d e", ' ', 1, 4));
+    assert(!clean_list("", ' ', 1, 4) && !clean_list("a  b", ' ', 1, 4) && !clean_list("a\"b", ' ', 1, 4) && !clean_list("a\x01", ' ', 1, 4));
+    assert(clean_list("", ',', 0, 8) && clean_list("Living room,0123456789abcdef0123456789ABCDEF", ',', 0, 8));
+    assert(clean_list("BAE on Tommy\xe2\x80\x99s", ',', 0, 8) && !clean_list("a\tb", ',', 0, 8));
+    assert(!clean_list("a,", ',', 0, 8) && !clean_list(",a", ',', 0, 8) && !clean_list("a,b,c,d,e,f,g,h,i", ',', 0, 8));
+    char big[80]; memset(big, 'x', 65); big[65] = 0;
+    assert(!clean_list(big, ',', 0, 8) && clean_list(big + 1, ',', 0, 8));
+    assert(is_hex32("0123456789abcdef0123456789ABCDEF") && !is_hex32("0123456789abcdef0123456789ABCDE") && !is_hex32("0123456789abcdef0123456789ABCDEg") && !is_hex32(NULL));
     mkdir(STATE_DIR, 0700);
     /* an older file, with values set by hand */
     state_v1 o;
