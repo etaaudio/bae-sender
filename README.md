@@ -35,7 +35,7 @@ apps ──▶ BAE device (driver) ──shared memory──▶ baed ──▶ u
 
 - **`driver/`**: the BAE output device, a Core Audio plug-in. It writes what apps play into memory it shares with baed, and runs its clock at the rate baed asks for, so apps play at the DAC's pace and nothing is resampled for drift.
 - **`daemon/`**: **baed**, a background service running as `nobody`. It runs the effects and sends to the receiver; it keeps your settings, so BAE sounds the same with BAE Player closed.
-- **`sender/`**: ETA's own sender (`eta_send.c` and `eta/`, copied from ETA 0.3.0 and updated to 0.4.2, MIT; changes marked `eta-bae:`), with BAE's source: the resampler (`resample.c`) and the DSD modulator (`dsd.c`).
+- **`sender/`**: ETA's own sender (`eta_send.c` and `eta/`, MIT; changes marked `eta-bae:`). `sender/ETA_BASE` names the ETA release it's merged up to; `tools/eta-update.sh <ETA checkout> <tag>` merges a newer one in, keeping BAE's changes, with BAE's source: the resampler (`resample.c`) and the DSD modulator (`dsd.c`).
 - **`bae-ffi/`**: the DSP in Rust (`dsp.rs`, copied from bae-vst 0.1.0) with a C interface.
 - **`app/`**: BAE Player, the window (SwiftUI), and the effects' C wrapper (`io.c`).
 
