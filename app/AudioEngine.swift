@@ -99,6 +99,8 @@ final class AudioEngine: ObservableObject {
     @Published private(set) var guardDB: Float = 0
     /// The sender, from baed's status (ETA's status-socket fields).
     @Published private(set) var sender: [String: Any] = [:]
+    /// The sender's `peers`: the paired receiver(s) ("group") and receivers heard ("seen").
+    @Published private(set) var peers: [String: Any] = [:]
     /// "auto" (baed picks: wired first, then where the receiver answers) or an interface name.
     @Published var iface: String = UserDefaults.standard.string(forKey: "iface") ?? "auto" {
         didSet { UserDefaults.standard.set(iface, forKey: "iface"); sendIface() }
@@ -181,6 +183,12 @@ final class AudioEngine: ObservableObject {
     }
 
     func unpairSender() { send("unpair") }
+    /// Revision 1.8: let a sender waiting at the receiver pair (its DEVICE_ID from rx_waiting).
+    func allowPair(_ id: String) { send("rx_pair") { xpc_dictionary_set_string($0, "value", id) } }
+    /// Revision 1.10: the receiver's DACs to play on, the first leading (ids from rx_outputs, 1 to 4).
+    func setOutputs(_ ids: [String]) { let v = ids.joined(separator: " "); send("rx_output") { xpc_dictionary_set_string($0, "value", v) } }
+    /// Revision 1.9: the receivers to play to together, the first leading the clock; [] = one, as before groups.
+    func setGroup(_ ids: [String]) { let v = ids.joined(separator: ","); send("group") { xpc_dictionary_set_string($0, "value", v) } }
 
     private func tick() {
         refreshChosen()
@@ -207,6 +215,7 @@ final class AudioEngine: ObservableObject {
         cpuPercent = (j["cpu"] as? NSNumber)?.doubleValue ?? 0
         guardDB = (j["guard_db"] as? NSNumber)?.floatValue ?? 0
         sender = j["sender"] as? [String: Any] ?? [:]
+        peers = j["peers"] as? [String: Any] ?? [:]
         if j["attached"] as? Bool != true { state = .paused(.noDriver); return }
         state = j["running"] as? Bool == true && sender["state"] as? String == "STREAMING" ? .playing : .idle
     }
