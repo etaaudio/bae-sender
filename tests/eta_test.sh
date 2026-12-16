@@ -26,4 +26,4 @@ for t in "proto:eta_proto" "timeline:eta_timeline" "clock:eta_clock" "format:eta
     if $CC $srcs "tests/test_$n.c" -o "$OUT/test_$n" -lm && "$OUT/test_$n" > "$OUT/$n.log" 2>&1; then echo "ok: test_$n"
     else echo "FAIL: test_$n"; tail -20 "$OUT/$n.log" 2>/dev/null; fails=$((fails + 1)); fi
 done
-[ $fails -eq 0 ] && echo "eta_test: all passed" || { echo "eta_test: $fails failed"; exit 1; }
+if [ $fails -eq 0 ]; then echo "eta_test: all passed"; else echo "eta_test: $fails failed"; exit 1; fi

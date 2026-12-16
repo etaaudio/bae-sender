@@ -14,7 +14,7 @@ for f in BAE.driver baed com.etaaudio.baed.plist uninstall.sh build; do [ -e "$s
 
 # 1. Stop baed, and wait: bootout returns before the job is gone.
 launchctl bootout system/com.etaaudio.baed 2>/dev/null || true
-for i in 1 2 3 4 5 6 7 8 9 10; do launchctl print system/com.etaaudio.baed >/dev/null 2>&1 || break; sleep 0.5; done
+for _ in 1 2 3 4 5 6 7 8 9 10; do launchctl print system/com.etaaudio.baed >/dev/null 2>&1 || break; sleep 0.5; done
 
 # 2. The parts. State (settings, DEVICE_ID) stays: kept across updates.
 mkdir -p "$SUPPORT"
