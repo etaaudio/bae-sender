@@ -12,7 +12,7 @@ void status_publish(const char *status, const char *peers, const char *interface
 bool status_take_unpair(void);
 uint32_t status_take_cycle(void);
 uint32_t status_take_rx_buffer(void);
-int status_take_standby(void);   /* 1 on, 0 off, -1 not asked: bae_sender_standby() */
+int status_take_mode(void);   /* 0 normal, 1 priority, 2 standby, -1 not asked: bae_sender_mode() */
 int status_take_dsd(void);   /* always -1: BAE's DSD choice is baed's `modulator`, not eta-send's player */
 bool status_take_rx_pair(char out[2 * ETA_DEVID_LEN + 1]);
 bool status_take_rx_output(char *out, size_t cap);

@@ -953,8 +953,12 @@ struct PlayerView: View {
                         if showOutput {
                             Text(pairingNote).foregroundStyle(Color.soft).padding(.top, 8)
                             receivers
-                            let standby = engine.sender["standby"] as? Bool == true
-                            Button(standby ? "Start Sender" : "Stop Sender") { engine.setStandby(!standby) }.padding(.top, 6)
+                            Picker("Sender", selection: Binding(get: { engine.sender["sender_mode"] as? String ?? "normal" },
+                                                                set: { engine.setSenderMode($0) })) {
+                                Text("Priority").tag("priority")
+                                Text("Normal").tag("normal")
+                                Text("Standby").tag("standby")
+                            }.pickerStyle(.segmented).padding(.top, 6)
                             Picker("Network", selection: $engine.iface) {
                                 Text(engine.activeIface.isEmpty ? "Automatic" : "Automatic (\(engine.activeIface))").tag("auto")
                                 ForEach(Array(Set(linkLocalInterfaces() + [engine.iface]).subtracting(["auto"])).sorted(), id: \.self) { Text($0).tag($0) }
@@ -1029,7 +1033,7 @@ struct PlayerView: View {
     private var receiverText: String {
         let st = engine.sender["state"] as? String ?? ""
         let name = (engine.sender["receiver"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? "ETA receiver"
-        if engine.sender["standby"] as? Bool == true { return "\(name) · sender stopped" }
+        if engine.sender["sender_mode"] as? String == "standby" { return "\(name) · standby" }
         switch st {
         case "STREAMING": return "\(name) · sending"
         case "READY", "PROBING", "OPENING", "CLOSING": return "\(name) · ready"

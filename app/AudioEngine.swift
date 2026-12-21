@@ -183,8 +183,8 @@ final class AudioEngine: ObservableObject {
     }
 
     func unpairSender() { send("unpair") }
-    /// Stop / Start Sender: standby closes the stream and opens none until it's off again.
-    func setStandby(_ on: Bool) { send("standby") { xpc_dictionary_set_bool($0, "on", on) } }
+    /// The sender's mode: normal (idles when silent), priority (always ready) or standby (no stream).
+    func setSenderMode(_ m: String) { send("sender_mode") { xpc_dictionary_set_string($0, "value", m) } }
     /// Revision 1.8: let a sender waiting at the receiver pair (its DEVICE_ID from rx_waiting).
     func allowPair(_ id: String) { send("rx_pair") { xpc_dictionary_set_string($0, "value", id) } }
     /// Revision 1.10: the receiver's DACs to play on, the first leading (ids from rx_outputs, 1 to 4).
