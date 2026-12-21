@@ -43,9 +43,9 @@ typedef struct {
     uint32_t out_hz;   /* output rate: 0 the source's, 1 the DAC's highest, else at most this; added later */
     uint8_t filter, modulator;   /* upsampling filter, DSD modulator; added later: 0 = the first ones */
     uint8_t proc;                /* processing rate: times the source; added later: 0 = off */
-    uint8_t priority;            /* the sender's priority mode; added later in what was padding: 0 = normal */
+    uint8_t sender_mode;         /* 0 normal, 1 priority, 2 standby; added later in what was padding: 0 = normal */
 } state;
-_Static_assert((offsetof(state, proc) + 1) % _Alignof(state) != 0, "priority sits in what was padding: the file's size is unchanged");
+_Static_assert((offsetof(state, proc) + 1) % _Alignof(state) != 0, "sender_mode sits in what was padding: the file's size is unchanged");
 static state st;
 
 /* The same, from before B-Mode's notch: bae_settings was 260 bytes, so everything after it sat 12
@@ -343,13 +343,13 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
         else if (!strcmp(t, "rx_output")) { if (clean_list(v, ' ', 1, 4)) bae_sender_rx_output(v); else xpc_dictionary_set_string(r, "error", "rx_output: 1 to 4 ids, space-separated"); }
         else if (clean_list(v, ',', 0, 8)) bae_sender_group(v);
         else xpc_dictionary_set_string(r, "error", "group: up to 8 receivers, comma-separated");
-    } else if (!strcmp(t, "sender_mode")) {   /* normal, priority or standby; standby isn't kept */
+    } else if (!strcmp(t, "sender_mode")) {   /* normal, priority or standby; kept */
         const char *v = xpc_dictionary_get_string(msg, "value");
         int m = !v ? -1 : !strcmp(v, "normal") ? 0 : !strcmp(v, "priority") ? 1 : !strcmp(v, "standby") ? 2 : -1;
         if (m < 0) xpc_dictionary_set_string(r, "error", "sender_mode: normal, priority or standby");
         else {
             bae_sender_mode(m);
-            if (m < 2 && st.priority != m) { st.priority = (uint8_t)m; save(); }
+            if (st.sender_mode != m) { st.sender_mode = (uint8_t)m; save(); }
         }
     } else if (!strcmp(t, "unpair")) {
         if (is_admin(p)) bae_sender_unpair();
@@ -381,7 +381,7 @@ int main(void)
 {
     setvbuf(stderr, NULL, _IOLBF, 0);
     load();
-    bae_sender_mode(st.priority);   /* before the sender starts: its first loop takes it */
+    bae_sender_mode(st.sender_mode < 3 ? st.sender_mode : 0);   /* before the sender starts: its first loop takes it */
     long page = sysconf(_SC_PAGESIZE);
     shm_size = (sizeof(bae_shm) + (size_t)page - 1) / (size_t)page * (size_t)page;
     shm = mmap(NULL, shm_size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_SHARED, -1, 0);
