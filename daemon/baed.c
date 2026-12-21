@@ -349,6 +349,7 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
         if (m < 0) xpc_dictionary_set_string(r, "error", "sender_mode: normal, priority or standby");
         else {
             bae_sender_mode(m);
+            atomic_store(&shm->standby, m == 2);
             if (st.sender_mode != m) { st.sender_mode = (uint8_t)m; save(); }
         }
     } else if (!strcmp(t, "unpair")) {
@@ -389,6 +390,7 @@ int main(void)
     shm->magic = BAE_SHM_MAGIC;
     shm->version = BAE_SHM_VERSION;
     bae_ring_resync(&shm->ring);
+    atomic_store(&shm->standby, st.sender_mode == 2);
 
     if (!(io = bae_io_create(CHUNK))) { fprintf(stderr, "baed: out of memory\n"); return 1; }
     bae_io_set_on(io, st.tone);
