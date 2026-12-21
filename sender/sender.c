@@ -19,8 +19,8 @@ void eta_send_stop(void);
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
 static char status_json[16384], peers_json[8192], iface[64], idfile[1024];   /* ETA's own sizes */
 static pthread_t thread;
-static _Atomic int running, stopping, unpair_asked, standby_asked;   /* standby_asked: 0 none, 1 off, 2 on */
-static _Atomic bool standby_on;   /* kept across the sender's restarts (a new interface, a fault) */
+static _Atomic int running, stopping, unpair_asked, mode_asked;   /* mode_asked: 0 none, else the mode + 1 */
+static _Atomic int mode_now;   /* kept across the sender's restarts (a new interface, a fault) */
 static _Atomic uint32_t rx_buffer_asked;
 /* Text requests from baed (validated there), taken once by the sender's loop; "" = none. */
 static char pair_asked[2 * ETA_DEVID_LEN + 1], output_asked[4 * 66], group_asked[8 * 66];
@@ -56,7 +56,7 @@ bool status_take_unpair(void) { return atomic_exchange(&unpair_asked, 0); }
 uint32_t status_take_cycle(void) { return 0; }
 uint32_t status_take_rx_buffer(void) { return atomic_exchange(&rx_buffer_asked, 0); }
 int status_take_dsd(void) { return -1; }
-int status_take_standby(void) { return atomic_exchange(&standby_asked, 0) - 1; }
+int status_take_mode(void) { return atomic_exchange(&mode_asked, 0) - 1; }
 static bool take(char *box, bool *set, char *out, size_t cap)
 {
     pthread_mutex_lock(&mu);
@@ -77,7 +77,7 @@ static void *run(void *arg)
     while (!atomic_load(&stopping)) {
         char a0[] = "eta-send", a1[] = "--iface", a3[] = "--udp", a4[] = "--driver", a5[] = "--device-id-file";
         char *argv[] = { a0, a1, iface, a3, a4, a5, idfile, NULL };
-        if (atomic_load(&standby_on)) atomic_store(&standby_asked, 2);
+        if (atomic_load(&mode_now)) atomic_store(&mode_asked, atomic_load(&mode_now) + 1);
         int code = eta_send_main(7, argv);
         if (atomic_load(&stopping)) break;
         pthread_mutex_lock(&mu);
@@ -128,7 +128,7 @@ size_t bae_sender_peers(char *out, size_t cap)
 }
 
 void bae_sender_unpair(void) { atomic_store(&unpair_asked, 1); }
-void bae_sender_standby(bool on) { atomic_store(&standby_on, on); atomic_store(&standby_asked, on ? 2 : 1); }
+void bae_sender_mode(int m) { atomic_store(&mode_now, m); atomic_store(&mode_asked, m + 1); }
 void bae_sender_set_rx_buffer(uint32_t ms) { atomic_store(&rx_buffer_asked, ms); }
 static void put(char *box, size_t cap, bool *set, const char *v)
 {
