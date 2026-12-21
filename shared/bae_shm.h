@@ -22,6 +22,7 @@ typedef struct {
     _Atomic uint32_t running;   /* driver: apps are doing IO on BAE */
     _Atomic int64_t ppb;        /* baed: the clock runs at nominal * (1 + ppb / 1e9) */
     bae_ring ring;              /* driver writes, baed reads */
+    _Atomic uint32_t standby;   /* baed: the sender is in standby; the device shows "BAE (standby)" (added last: an older driver ignores it) */
 } bae_shm;
 
 #endif

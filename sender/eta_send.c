@@ -73,7 +73,9 @@ void net_win_list_interfaces(void);
 #endif
 
 #define MS 1000000ull
-#define STANDBY_TICK_NS (20 * MS)   /* standby: enough for the socket, HELLO and the receivers' replies */
+#define IDLE_TICK_NS (20 * MS)   /* no stream: enough for the socket, HELLO, the receivers' replies and new sound */
+#define STANDBY_TICK_NS (100 * MS)   /* standby: nothing to start, just the socket and the receivers' replies */
+enum { MODE_NORMAL, MODE_PRIORITY, MODE_STANDBY };   /* `sender`; normal first: the zeroed default */
 enum st { DISCOVERING, READY, PROBING, OPENING, STREAMING, CLOSING, FAULT };
 static const char *const stname[] = { "DISCOVERING", "READY", "PROBING", "OPENING", "STREAMING", "CLOSING", "FAULT" };
 
@@ -96,6 +98,7 @@ static struct {
 } cfg = { .seed = 1, .cycle_us = ETA_CYCLE_US, .cycle_set = 0 };
 #if HAVE_DRV
 static const char *const dsd_names[3] = { "auto", "native", "dop" };   /* cfg.dsd */
+static const char *const mode_names[3] = { "normal", "priority", "standby" };   /* s.mode */
 #endif
 
 /* One receiver the sender streams to (SPEC 11.4, revision 1.9: a group has several). Each
@@ -148,7 +151,7 @@ static struct {
     uint64_t next_hello, next_report, give_up, next_sync;
     /* the group stream: one source, one cycle, one clock */
     bool streaming;              /* the cycle runs */
-    bool standby;                /* `standby on`: no stream, and the loop ticks every STANDBY_TICK_NS */
+    int mode;                    /* MODE_NORMAL, MODE_PRIORITY or MODE_STANDBY (no stream); baed keeps it */
     uint64_t first_ok;           /* a member's OPEN_OK while the group waits for the others (0 = none yet) */
     uint32_t cycles;             /* turns the send order (SPEC 11.4) */
     uint16_t bpf;
@@ -193,7 +196,7 @@ static uint64_t mono(void)
 }
 
 /* Sleep to just before t, then spin: wake-up jitter stays out of the cycle. */
-static void wait_until(uint64_t t)
+static void wait_until(uint64_t t, bool spin)
 {
 #if defined(_WIN32)
     plat_sleep_until(t);   /* high-resolution waitable timer to just before t */
@@ -211,7 +214,7 @@ static void wait_until(uint64_t t)
         while (clock_nanosleep(CLOCK_MONOTONIC, TIMER_ABSTIME, &ts, NULL) == EINTR && !stop) {}
     }
 #endif
-    while (mono() < t) {}
+    while (spin && mono() < t) {}   /* idle: a little early is fine */
 }
 
 /* Best effort: steadier cycles. Without privileges it still runs. */
@@ -1040,10 +1043,10 @@ static void publish_status(uint64_t now)
     int n = snprintf(st, sizeof st,
         "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":%s,\"interface_mode\":%s,"
         "\"paired\":%s,\"peer\":%s,\"receiver\":%s,\"dac\":%s,\"device_format\":\"%s\",\"rate\":%u,"
-        "\"standby\":%s,\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,\"source\":\"%s\",",
+        "\"sender_mode\":\"%s\",\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,\"source\":\"%s\",",
         stname[m->st], jstr(cfg.iface, a, sizeof a), jstr(cfg.iface, b, sizeof b), m->paired ? "true" : "false",
         jstr(peer, c, sizeof c), jstr(m->rx_name, d, sizeof d), jstr(m->dac_name, e, sizeof e),
-        s.playing ? physname[s.pfmt] : cfg.driver && df.known ? physname[df.phys] : "?", cfg.rate, s.standby ? "true" : "false",
+        s.playing ? physname[s.pfmt] : cfg.driver && df.known ? physname[df.phys] : "?", cfg.rate, mode_names[s.mode],
         s.playing || (cfg.driver && df.running) ? "true" : "false", s.playing && streaming ? "true" : "false",
         s.playing || (cfg.driver && df.known && df.phys != ETA_PHYS_F32) ? "true" : "false",
         s.playing ? "ETA player" : cfg.driver ? (df.running ? HOST " (ETA driver)" : "idle (ETA driver)") : cfg.loopback ? "loopback capture" : cfg.file ? "file" : "test signal");
@@ -1478,7 +1481,7 @@ static void timers(uint64_t now)
         if (s.finished && !closing) exit(0);
         bool ready = false;
         for (int i = 0; i < ng; i++) ready |= g[i].st == READY && g[i].pair_ok;
-        if ((ready || waiting) && !s.finished && !s.standby) want = want_audio(now);
+        if ((ready || waiting) && !s.finished && s.mode != MODE_STANDBY) want = want_audio(now);
         /* the cycle starts once every member asked has answered OPEN, or after GROUP_WAIT_NS */
         if (waiting && !want) stop_group(now, true);
         else if (waiting && (!starting || now - s.first_ok > GROUP_WAIT_NS)) start_group(now);
@@ -1508,11 +1511,11 @@ static void timers(uint64_t now)
     if (ms) rx_set_buffer(ms);
     int dsd = status_take_dsd();
     if (dsd >= 0) set_dsd(dsd);
-    int sb = status_take_standby();
-    if (sb >= 0 && sb != s.standby) {   /* ponytail: not saved, a restart comes back out of standby */
-        s.standby = sb;
-        if (sb) stop_group(now, true);
-        fprintf(stderr, "eta-send: standby %s\n", sb ? "on" : "off");
+    int sm = status_take_mode();
+    if (sm >= 0 && sm != s.mode) {
+        s.mode = sm;
+        if (sm == MODE_STANDBY) stop_group(now, true);
+        fprintf(stderr, "eta-send: sender %s\n", mode_names[sm]);
     }
     char hex[2 * ETA_DEVID_LEN + 1];
     if (status_take_rx_pair(hex)) rx_pair(hex);
@@ -1799,8 +1802,9 @@ int eta_send_main(int argc, char **argv)
     if (cfg.seconds) s.give_up = deadline + (uint64_t)((cfg.seconds + 30) * 1e9);
     fprintf(stderr, "eta-send: %s (%s), %s at %u Hz, mtu %u\n", cfg.iface, cfg.binding == NET_UDP ? "UDP" : "raw Ethernet",
             fmt_name((uint8_t)cfg.fmt), cfg.rate, s.net.mtu);
+    bool idle = false;
     for (;;) {
-        wait_until(deadline);
+        wait_until(deadline, !idle);
         uint64_t now = mono();
         uint64_t cycle_ns = (uint64_t)cfg.cycle_us * 1000;   /* SPEC 1.6: may drop to 500 after an older receiver refuses */
         if (now - deadline >= cycle_ns) {   /* woke a cycle late or more: skip, never burst */
@@ -1819,6 +1823,9 @@ int eta_send_main(int argc, char **argv)
         for (int i = 0; i < ng; i++) closing |= g[i].st == CLOSING;
         if (stop && !s.streaming && !closing) quit(0, "stopped");
         timers(now);
-        deadline += s.standby && !s.streaming && !closing ? STANDBY_TICK_NS : cycle_ns;   /* standby: sleep, don't spin */
+        /* no stream opening, playing or closing, outside priority: sleep, don't spin. New sound waits at most a tick. */
+        idle = !s.streaming && s.mode != MODE_PRIORITY;
+        for (int i = 0; i < ng && idle; i++) idle = !(g[i].st == PROBING || g[i].st == OPENING || g[i].st == STREAMING || g[i].st == CLOSING);
+        deadline += !idle ? cycle_ns : s.mode == MODE_STANDBY ? STANDBY_TICK_NS : IDLE_TICK_NS;
     }
 }
