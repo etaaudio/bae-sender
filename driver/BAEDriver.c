@@ -47,6 +47,7 @@ static struct {
     dispatch_source_t timer;
     xpc_connection_t conn;
     bool attached;
+    _Atomic bool standby;     /* shown in the device's name; the timer copies it from the shm */
     uint64_t next_attach;
 } g = { .mu = PTHREAD_MUTEX_INITIALIZER, .rate = 48000, .active = true };
 
@@ -140,6 +141,12 @@ static void start_attaching(void)
     dispatch_source_set_timer(g.timer, dispatch_time(DISPATCH_TIME_NOW, 0), 100 * NSEC_PER_MSEC, 10 * NSEC_PER_MSEC);
     dispatch_source_set_event_handler(g.timer, ^{
         if (!g.attached && now_ns() >= g.next_attach) try_attach();
+        bae_shm *s = atomic_load(&g.shm);
+        bool sb = s && atomic_load(&s->standby);
+        if (sb != atomic_exchange(&g.standby, sb) && g.host) {
+            AudioObjectPropertyAddress name = { kAudioObjectPropertyName, kAudioObjectPropertyScopeGlobal, kAudioObjectPropertyElementMain };
+            g.host->PropertiesChanged(g.host, kObjDevice, 1, &name);
+        }
     });
     dispatch_resume(g.timer);
 }
@@ -186,7 +193,7 @@ static OSStatus prop(AudioObjectID obj, const AudioObjectPropertyAddress *a, UIn
         case kAudioObjectPropertyBaseClass:            SCALAR(AudioClassID, kAudioObjectClassID);
         case kAudioObjectPropertyClass:                SCALAR(AudioClassID, kAudioDeviceClassID);
         case kAudioObjectPropertyOwner:                SCALAR(AudioObjectID, kObjPlugIn);
-        case kAudioObjectPropertyName:                 CFSTR_OUT(CFSTR("BAE"));
+        case kAudioObjectPropertyName:                 CFSTR_OUT(atomic_load(&g.standby) ? CFSTR("BAE (standby)") : CFSTR("BAE"));
         case kAudioObjectPropertyManufacturer:         CFSTR_OUT(CFSTR("ETA Audio"));
         case kAudioObjectPropertyOwnedObjects:         ARRAY(AudioObjectID, str, output ? 1 : 0);
         case kAudioObjectPropertyControlList:          ARRAY(AudioObjectID, none, 0);
