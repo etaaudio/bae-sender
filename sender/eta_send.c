@@ -74,6 +74,7 @@ void net_win_list_interfaces(void);
 
 #define MS 1000000ull
 #define IDLE_TICK_NS (20 * MS)   /* no stream: enough for the socket, HELLO, the receivers' replies and new sound */
+#define STANDBY_TICK_NS (100 * MS)   /* standby: nothing to start, just the socket and the receivers' replies */
 enum { MODE_NORMAL, MODE_PRIORITY, MODE_STANDBY };   /* `sender`; normal first: the zeroed default */
 enum st { DISCOVERING, READY, PROBING, OPENING, STREAMING, CLOSING, FAULT };
 static const char *const stname[] = { "DISCOVERING", "READY", "PROBING", "OPENING", "STREAMING", "CLOSING", "FAULT" };
@@ -1825,6 +1826,6 @@ int eta_send_main(int argc, char **argv)
         /* no stream opening, playing or closing, outside priority: sleep, don't spin. New sound waits at most a tick. */
         idle = !s.streaming && s.mode != MODE_PRIORITY;
         for (int i = 0; i < ng && idle; i++) idle = !(g[i].st == PROBING || g[i].st == OPENING || g[i].st == STREAMING || g[i].st == CLOSING);
-        deadline += idle ? IDLE_TICK_NS : cycle_ns;
+        deadline += !idle ? cycle_ns : s.mode == MODE_STANDBY ? STANDBY_TICK_NS : IDLE_TICK_NS;
     }
 }
