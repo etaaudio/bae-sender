@@ -2,6 +2,7 @@
 #ifndef BAE_SENDER_H
 #define BAE_SENDER_H
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -14,6 +15,7 @@ size_t bae_sender_status(char *out, size_t cap);
 /* Its `peers` JSON: the paired receiver(s) and receivers heard ("seen"), to pick a group from. */
 size_t bae_sender_peers(char *out, size_t cap);
 void bae_sender_unpair(void);
+void bae_sender_standby(bool on);   /* Stop / Start Sender: on closes the stream and opens none until off */
 /* ETA status-socket commands, checked by the caller: `rx pair <32 hex>` (revision 1.8), `rx output <id> ...`
  * (1 to 4 ids from rx_outputs, space-separated; revision 1.10), `group <a,b,...>` (up to 8 names or
  * DEVICE_IDs, the first leading; "" plays to one receiver; revision 1.9). The sender takes each once. */

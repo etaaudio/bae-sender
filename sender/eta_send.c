@@ -73,6 +73,7 @@ void net_win_list_interfaces(void);
 #endif
 
 #define MS 1000000ull
+#define STANDBY_TICK_NS (20 * MS)   /* standby: enough for the socket, HELLO and the receivers' replies */
 enum st { DISCOVERING, READY, PROBING, OPENING, STREAMING, CLOSING, FAULT };
 static const char *const stname[] = { "DISCOVERING", "READY", "PROBING", "OPENING", "STREAMING", "CLOSING", "FAULT" };
 
@@ -147,6 +148,7 @@ static struct {
     uint64_t next_hello, next_report, give_up, next_sync;
     /* the group stream: one source, one cycle, one clock */
     bool streaming;              /* the cycle runs */
+    bool standby;                /* `standby on`: no stream, and the loop ticks every STANDBY_TICK_NS */
     uint64_t first_ok;           /* a member's OPEN_OK while the group waits for the others (0 = none yet) */
     uint32_t cycles;             /* turns the send order (SPEC 11.4) */
     uint16_t bpf;
@@ -1038,10 +1040,10 @@ static void publish_status(uint64_t now)
     int n = snprintf(st, sizeof st,
         "{\"ok\":true,\"version\":1,\"role\":\"sender\",\"state\":\"%s\",\"interface\":%s,\"interface_mode\":%s,"
         "\"paired\":%s,\"peer\":%s,\"receiver\":%s,\"dac\":%s,\"device_format\":\"%s\",\"rate\":%u,"
-        "\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,\"source\":\"%s\",",
+        "\"standby\":%s,\"io_running\":%s,\"playing\":%s,\"bit_perfect\":%s,\"source\":\"%s\",",
         stname[m->st], jstr(cfg.iface, a, sizeof a), jstr(cfg.iface, b, sizeof b), m->paired ? "true" : "false",
         jstr(peer, c, sizeof c), jstr(m->rx_name, d, sizeof d), jstr(m->dac_name, e, sizeof e),
-        s.playing ? physname[s.pfmt] : cfg.driver && df.known ? physname[df.phys] : "?", cfg.rate,
+        s.playing ? physname[s.pfmt] : cfg.driver && df.known ? physname[df.phys] : "?", cfg.rate, s.standby ? "true" : "false",
         s.playing || (cfg.driver && df.running) ? "true" : "false", s.playing && streaming ? "true" : "false",
         s.playing || (cfg.driver && df.known && df.phys != ETA_PHYS_F32) ? "true" : "false",
         s.playing ? "ETA player" : cfg.driver ? (df.running ? HOST " (ETA driver)" : "idle (ETA driver)") : cfg.loopback ? "loopback capture" : cfg.file ? "file" : "test signal");
@@ -1476,7 +1478,7 @@ static void timers(uint64_t now)
         if (s.finished && !closing) exit(0);
         bool ready = false;
         for (int i = 0; i < ng; i++) ready |= g[i].st == READY && g[i].pair_ok;
-        if ((ready || waiting) && !s.finished) want = want_audio(now);
+        if ((ready || waiting) && !s.finished && !s.standby) want = want_audio(now);
         /* the cycle starts once every member asked has answered OPEN, or after GROUP_WAIT_NS */
         if (waiting && !want) stop_group(now, true);
         else if (waiting && (!starting || now - s.first_ok > GROUP_WAIT_NS)) start_group(now);
@@ -1506,6 +1508,12 @@ static void timers(uint64_t now)
     if (ms) rx_set_buffer(ms);
     int dsd = status_take_dsd();
     if (dsd >= 0) set_dsd(dsd);
+    int sb = status_take_standby();
+    if (sb >= 0 && sb != s.standby) {   /* ponytail: not saved, a restart comes back out of standby */
+        s.standby = sb;
+        if (sb) stop_group(now, true);
+        fprintf(stderr, "eta-send: standby %s\n", sb ? "on" : "off");
+    }
     char hex[2 * ETA_DEVID_LEN + 1];
     if (status_take_rx_pair(hex)) rx_pair(hex);
     char outs[4 * 66];
@@ -1811,6 +1819,6 @@ int eta_send_main(int argc, char **argv)
         for (int i = 0; i < ng; i++) closing |= g[i].st == CLOSING;
         if (stop && !s.streaming && !closing) quit(0, "stopped");
         timers(now);
-        deadline += cycle_ns;
+        deadline += s.standby && !s.streaming && !closing ? STANDBY_TICK_NS : cycle_ns;   /* standby: sleep, don't spin */
     }
 }
