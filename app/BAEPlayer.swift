@@ -896,6 +896,12 @@ struct PlayerView: View {
                         }.contentShape(Rectangle()).onTapGesture { showOutput.toggle() }
                         Knob(label: "Gain", value: $m.gain, range: -20...20, step: 0.5, format: { $0 == 0 ? "0 dB" : "\($0 > 0 ? "+" : "")\($0.formatted()) dB" },
                              tint: m.gain > 0 ? .asked : .calm, onChange: m.changed)
+                        Picker("Sender", selection: Binding(get: { engine.sender["sender_mode"] as? String ?? "normal" },
+                                                            set: { engine.setSenderMode($0) })) {
+                            Text("Priority").tag("priority")
+                            Text("Normal").tag("normal")
+                            Text("Standby").tag("standby")
+                        }.pickerStyle(.segmented).padding(.top, 10)
                         if m.gain > 0 && !m.guardOn {
                             Text("Above 0 dB with the peak guard off, it will clip.").font(.system(size: 12)).foregroundStyle(Color.asked).padding(.top, 4)
                         }
@@ -953,12 +959,6 @@ struct PlayerView: View {
                         if showOutput {
                             Text(pairingNote).foregroundStyle(Color.soft).padding(.top, 8)
                             receivers
-                            Picker("Sender", selection: Binding(get: { engine.sender["sender_mode"] as? String ?? "normal" },
-                                                                set: { engine.setSenderMode($0) })) {
-                                Text("Priority").tag("priority")
-                                Text("Normal").tag("normal")
-                                Text("Standby").tag("standby")
-                            }.pickerStyle(.segmented).padding(.top, 6)
                             Picker("Network", selection: $engine.iface) {
                                 Text(engine.activeIface.isEmpty ? "Automatic" : "Automatic (\(engine.activeIface))").tag("auto")
                                 ForEach(Array(Set(linkLocalInterfaces() + [engine.iface]).subtracting(["auto"])).sorted(), id: \.self) { Text($0).tag($0) }
