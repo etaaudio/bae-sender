@@ -341,6 +341,8 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
         else if (!strcmp(t, "rx_output")) { if (clean_list(v, ' ', 1, 4)) bae_sender_rx_output(v); else xpc_dictionary_set_string(r, "error", "rx_output: 1 to 4 ids, space-separated"); }
         else if (clean_list(v, ',', 0, 8)) bae_sender_group(v);
         else xpc_dictionary_set_string(r, "error", "group: up to 8 receivers, comma-separated");
+    } else if (!strcmp(t, "standby")) {
+        bae_sender_standby(xpc_dictionary_get_bool(msg, "on"));
     } else if (!strcmp(t, "unpair")) {
         if (is_admin(p)) bae_sender_unpair();
         else xpc_dictionary_set_string(r, "error", "needs an administrator");
