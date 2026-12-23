@@ -6,7 +6,7 @@
 
 ## The ETA system
 
-[ETA](https://github.com/etaaudio/ETA) is the shared part. The others import a named ETA version, so each release says which ETA is inside.
+[ETA](https://github.com/etaaudio/ETA) is the front door; its parts live in their own repositories, and each project links to the ones it uses.
 
 | Step | Project | What you download |
 |---|---|---|
@@ -17,7 +17,7 @@
 | Receive, a whole system | [ODE](https://github.com/etaaudio/open-design-endpoint-gentoo) | [An SD card image](https://github.com/etaaudio/open-design-endpoint-gentoo/releases): ETA, AirPlay and others, with a web page |
 | Receive, ETA only | [Lyte OS](https://github.com/etaaudio/lyte-os) (experimental) | [An SD card image](https://github.com/etaaudio/lyte-os/releases) for a Raspberry Pi 4 and a direct cable |
 
-This version imports ETA 0.5.0 (`sender/ETA_BASE`), linked as [`eta`](eta).
+BAE Sender imports [eta-sender](https://github.com/etaaudio/eta-sender), which imports [eta-protocol](https://github.com/etaaudio/eta-protocol). A change there reaches BAE once BAE's tests pass with it.
 
 ## What it does
 
@@ -51,8 +51,8 @@ apps ──▶ BAE device (driver) ──shared memory──▶ baed ──▶ u
 
 - **`driver/`**: the BAE output device, a Core Audio plug-in. It writes what apps play into memory it shares with baed, and runs its clock at the rate baed asks for, so apps play at the DAC's pace and nothing is resampled for drift.
 - **`daemon/`**: **baed**, a background service running as `nobody`. It runs the effects and sends to the receiver; it keeps your settings, so BAE sounds the same with BAE Player closed.
-- **`eta/`**: ETA itself, a git submodule at the release named in `sender/ETA_BASE`. BAE builds its protocol, clock and network code from here, unchanged.
-- **`sender/`**: BAE's ETA sender: ETA's `eta-send` with BAE's changes (`eta_send.c`, MIT; changes marked `eta-bae:`) and BAE's source for it: the resampler (`resample.c`) and the DSD modulator (`dsd.c`). `tools/eta-update.sh <tag>` moves both to a newer ETA, keeping BAE's changes.
+- **`eta-sender/`**: ETA's sender, network code and settings panel, and the ETA protocol inside it: a git submodule, built unchanged. The commit it's at is the version.
+- **`sender/`**: BAE around ETA's `eta-send` (`eta_send.c` wraps its `main.c`), and BAE's source for it: the resampler (`resample.c`) and the DSD modulator (`dsd.c`).
 - **`bae-ffi/`**: the DSP in Rust (`dsp.rs`, copied from bae-vst 0.1.0) with a C interface.
 - **`app/`**: BAE Player, the window (SwiftUI), and the effects' C wrapper (`io.c`).
 
@@ -61,7 +61,7 @@ apps ──▶ BAE device (driver) ──shared memory──▶ baed ──▶ u
 Needs Xcode's command-line tools and Rust (`cargo`).
 
 ```sh
-git clone --recurse-submodules https://github.com/etaaudio/bae-sender && cd bae-sender   # in an older clone: git submodule update --init
+git clone --recurse-submodules https://github.com/etaaudio/bae-sender && cd bae-sender   # in an older clone: git submodule update --init --recursive
 make             # the DSP, the driver, baed and BAE Player, into build/
 make check       # the tests
 sudo make install
@@ -72,6 +72,6 @@ Build as yourself first: under `sudo`, `make install` only copies.
 
 ## Licence
 
-eta-bae is under the [Mozilla Public License 2.0](LICENSE). The ETA code (`eta/` and `sender/eta_send.c`) keeps ETA's MIT licence ([sender/LICENSE-ETA](sender/LICENSE-ETA)). `bae-ffi/src/dsp.rs` and `tools/gen-curves.mjs` come from [bae-vst](https://github.com/etaaudio/bae-vst) (those files are MPL-2.0), and the tube curves in `bae-ffi/src/curves.bin` from the [BAE extension](https://github.com/etaaudio/bae). Every source file names its licence in its first lines.
+eta-bae is under the [Mozilla Public License 2.0](LICENSE). The ETA code (`eta-sender/`) keeps ETA's MIT licence ([sender/LICENSE-ETA](sender/LICENSE-ETA)). `bae-ffi/src/dsp.rs` and `tools/gen-curves.mjs` come from [bae-vst](https://github.com/etaaudio/bae-vst) (those files are MPL-2.0), and the tube curves in `bae-ffi/src/curves.bin` from the [BAE extension](https://github.com/etaaudio/bae). Every source file names its licence in its first lines.
 
 Copyright © 2026 ETA Audio LLC.
