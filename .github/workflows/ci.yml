@@ -28,18 +28,10 @@ jobs:
         with:
           submodules: recursive   # eta-sender, and eta-protocol in it
           ref: ${{ inputs.ref }}
-      - name: Rust target and clippy
-        run: rustup target add aarch64-apple-darwin && rustup component add clippy
-      - name: Build driver, baed and BAE Player
-        run: make all
-      - name: Unit tests (ASan, UBSan) and Rust tests
-        run: make check
-      - name: Clippy
-        run: make lint
-      - name: Shell scripts
-        run: brew install shellcheck && shellcheck -s sh installer/*.sh installer/scripts/postinstall packaging/macos-dmg.sh tests/*.sh
-      - name: Build the .dmg and .pkg
-        run: STYLE=0 sh packaging/macos-dmg.sh dist
+      - name: Rust target, clippy and shellcheck
+        run: rustup target add aarch64-apple-darwin && rustup component add clippy && brew install shellcheck
+      - name: Build, unit tests, lint, .dmg and .pkg
+        run: sh tests/mac.sh
       - name: Install the .pkg, check it runs, uninstall
         run: sudo CI=1 sh tests/install_test.sh dist/eta-bae-*.pkg
       - uses: actions/upload-artifact@v4
