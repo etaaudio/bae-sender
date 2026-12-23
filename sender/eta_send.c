@@ -363,6 +363,7 @@ static int pick_leader(void)
     return -1;
 }
 
+#if HAVE_DRV
 /* The smallest level every paired receiver can do (revision 1.12). */
 static uint32_t group_min_us(void)
 {
@@ -370,6 +371,7 @@ static uint32_t group_min_us(void)
     for (int i = 0; i < ng; i++) if (g[i].paired && g[i].buffer_min_us > us) us = g[i].buffer_min_us;
     return us ? us : ETA_BUFFER_MIN_MS * 1000;
 }
+#endif
 
 /* SPEC 11.4: the leader holds the largest buffer level any member asked for. */
 static uint32_t group_buffer_us(void)
