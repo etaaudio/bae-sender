@@ -1,0 +1,53 @@
+# Builds everything and tests it on every PR and push to main; ETA's CI, less its bit-perfect loopback.
+# Docs-only changes don't run it. SPDX-License-Identifier: MPL-2.0
+name: CI
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+  pull_request:
+    paths-ignore: ['**.md', 'docs/**']
+
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the older run: Mac runners are scarce.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: macOS (arm64)
+    runs-on: macos-15   # Apple silicon: BAE is arm64 only, and its tests run what they build
+    steps:
+      - uses: actions/checkout@v5
+      - name: Rust target and clippy
+        run: rustup target add aarch64-apple-darwin && rustup component add clippy
+      - name: Build driver, baed and BAE Player
+        run: make all
+      - name: Unit tests (ASan, UBSan) and Rust tests
+        run: make check
+      - name: Clippy
+        run: make lint
+      - name: ETA release BAE's copy is from
+        id: eta
+        run: echo "ref=$(cat sender/ETA_BASE)" >> "$GITHUB_OUTPUT"
+      - uses: actions/checkout@v5
+        with:
+          repository: etaaudio/ETA
+          ref: ${{ steps.eta.outputs.ref }}
+          path: eta
+          fetch-depth: 0   # tests/eta_test.sh compares against the tag
+      - name: ETA's unit tests on BAE's copy of ETA's code, and no drift from it
+        run: sh tests/eta_test.sh eta
+      - name: Shell scripts
+        run: brew install shellcheck && shellcheck -s sh installer/*.sh installer/scripts/postinstall tools/eta-update.sh packaging/macos-dmg.sh tests/*.sh
+      - name: Build the .dmg and .pkg
+        run: STYLE=0 sh packaging/macos-dmg.sh dist
+      - name: Install the .pkg, check it runs, uninstall
+        run: sudo CI=1 sh tests/install_test.sh dist/eta-bae-*.pkg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: eta-bae-macOS
+          path: dist/*
