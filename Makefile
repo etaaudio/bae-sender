@@ -63,9 +63,17 @@ build/baed: $(DAEMON_OBJ) $(RLIB)
 	codesign --force -s - $@
 
 # BAE Player is only the window: io.c for the harmonics readout and preset names, no audio.
-build/bae-player: app/AudioEngine.swift app/BAEPlayer.swift app/Install.swift app/bridging.h build/obj/io.o $(RLIB)
+# ETA Player's settings panel (receiver, buffer, send cycle, DSD, network, receivers), taken from ETA as it
+# is, so BAE Player has every setting ETA Player has: everything from `struct EtaPanel` to the file's end.
+# app/AudioEngine.swift stands in for its `Player`.
+build/EtaPanel.swift: eta/mac/App/ETAPlayer.swift
+	mkdir -p build
+	{ echo '// From ETA (eta/mac/App/ETAPlayer.swift). SPDX-License-Identifier: MIT'; echo 'import SwiftUI'; sed -n '/^struct EtaPanel: View/,$$p' $<; } > $@
+	grep -q '^struct EtaPanel: View' $@ || { rm -f $@; echo "ETA's EtaPanel has moved: see eta/mac/App"; exit 1; }
+
+build/bae-player: build/EtaPanel.swift app/AudioEngine.swift app/BAEPlayer.swift app/Install.swift app/bridging.h build/obj/io.o $(RLIB)
 	swiftc -O -swift-version 5 -target arm64-apple-macos$(MACOS) -parse-as-library -Xcc -Ibae-ffi/include -import-objc-header app/bridging.h \
-		app/BAEPlayer.swift app/AudioEngine.swift app/Install.swift build/obj/io.o $(RLIB) \
+		app/BAEPlayer.swift app/AudioEngine.swift app/Install.swift build/EtaPanel.swift build/obj/io.o $(RLIB) \
 		-framework CoreAudio -framework AudioToolbox -framework ServiceManagement -o $@
 
 $(RLIB): bae-ffi/src/lib.rs bae-ffi/src/dsp.rs bae-ffi/Cargo.toml

@@ -1765,6 +1765,8 @@ static uint64_t open_wav(FILE *f)
  * receiver's DAC takes a rate (false until its CAPS arrive). */
 uint32_t eta_send_rate(void) { return cfg.rate; }
 bool eta_send_rate_ok(uint32_t rate) { return s.caps.n && eta_choose_wire(ETA_PHYS_F32, rate, &s.caps) != 0; }
+/* eta-bae: `dsd` (0 auto, 1 native, 2 DoP), for BAE's DSD output. */
+int eta_send_dsd(void) { return cfg.dsd; }
 /* eta-bae: the receiver's whole format list (its last CAPS), for BAE's DSD and DoP choices. */
 uint32_t eta_send_caps(eta_cap_entry *out, uint32_t max)
 {

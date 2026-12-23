@@ -37,6 +37,7 @@
 #define WORDS  256    /* DSD/DoP frames packed per pass */
 
 uint32_t eta_send_rate(void);
+int eta_send_dsd(void);   /* 0 auto (native if the DAC takes it, else DoP), 1 native only, 2 DoP only */
 uint32_t eta_send_caps(eta_cap_entry *out, uint32_t max);
 
 enum { PCM, NATIVE, DOP };
@@ -107,11 +108,12 @@ static bool pcm_ok(const eta_cap_entry *c, uint32_t n, eta_phys p, uint32_t rate
 }
 
 /* How the DAC takes DSD at `bitrate`: NATIVE (DSD_U32 at bitrate / 32), DOP (24-bit PCM at
- * bitrate / 16), or PCM (not at all). */
+ * bitrate / 16), or PCM (not at all, or not the way chosen). */
 static uint32_t dsd_way(const eta_cap_entry *c, uint32_t n, uint32_t bitrate)
 {
-    if (listed(c, n, ETA_FMT_DSD_U32_BE, bitrate / 32) || listed(c, n, ETA_FMT_DSD_U32_LE, bitrate / 32)) return NATIVE;
-    if (pcm_ok(c, n, ETA_PHYS_S24_4, bitrate / 16)) return DOP;
+    int d = eta_send_dsd();
+    if (d != 2 && (listed(c, n, ETA_FMT_DSD_U32_BE, bitrate / 32) || listed(c, n, ETA_FMT_DSD_U32_LE, bitrate / 32))) return NATIVE;
+    if (d != 1 && pcm_ok(c, n, ETA_PHYS_S24_4, bitrate / 16)) return DOP;
     return PCM;
 }
 

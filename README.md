@@ -29,6 +29,7 @@ This version imports ETA 0.5.0 (`sender/ETA_BASE`), linked as [`eta`](eta).
 - **Output rate:** the source's rate, any PCM rate the DAC lists, or **DSD64 to DSD1024** (native, or DoP where the DAC has no native DSD), from what the receiver reports. The audio is upsampled once, before the effects, with your choice of filter (linear phase, long linear phase, minimum phase, Sinc); DSD goes through a 5th- or 7th-order noise-shaping modulator.
 - **Its own ETA sender:** BAE pairs with the receiver like a second computer. The receiver plays whichever sender started music last, so BAE and ETA take turns without switching anything.
 - **Network:** Automatic (wired first, switching after 2 s without the receiver) or a fixed interface.
+- **ETA Player's settings, all in view:** receiver status, Sender mode, send cycle, receiver buffer, DSD, network path, receivers and outputs sit beside the tone controls. It's ETA Player's own panel, built from ETA, so the two stay the same. Playing files from a playlist is ETA Player's; BAE plays what your apps play.
 - **No permission prompts:** apps play to the BAE device and its driver hands the audio straight to the BAE service, as ETA's driver does for ETA's.
 
 ## Install
