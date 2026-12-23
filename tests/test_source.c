@@ -20,7 +20,9 @@ void bae_src_set_target(uint32_t hz);
 static uint32_t wire = 48000;
 static eta_cap_entry caps[32];
 static uint32_t ncaps;
+static int dsd_choice;
 uint32_t eta_send_rate(void) { return wire; }
+int eta_send_dsd(void) { return dsd_choice; }
 uint32_t eta_send_caps(eta_cap_entry *out, uint32_t max)
 {
     uint32_t n = ncaps < max ? ncaps : max;
@@ -56,12 +58,43 @@ int main(void)
         bae_ring_write(&shm->ring, in, 480);
     }
     static uint8_t out[480 * 8];
-    drv_read(ETA_FMT_S32_LE, out, 480);
+    drv_read(ETA_FMT_S32_LE, out, 480, 0);
     double peak = 0;
     for (int i = 0; i < 480 * 2; i++) { double v = fabs((double)(int32_t)eta_get32(out + 4 * i) / 2147483648.0); if (v > peak) peak = v; }
     assert(peak > 0.49 && peak < 0.51);
     assert(drv_get_stats().silent == 0);
     assert(bae_src_heard());   /* the apps' audio had sound */
+
+    /* a late sender: 600 ms waiting, most of it owed to the next reads, so nothing is skipped and it all
+     * comes out in order; the same 600 ms with nothing owed is too far behind and jumps */
+    bae_ring_resync(&shm->ring);
+    drv_read(ETA_FMT_S32_LE, out, 480, 0);   /* 20 ms left in the ring */
+    uint64_t jumps = drv_get_stats().resyncs, silent = drv_get_stats().silent;
+    for (int k = 0; k < 58; k++) {
+        for (int i = 0; i < 480; i++) in[2 * i] = in[2 * i + 1] = (float)(k + 1) / 64;
+        bae_ring_write(&shm->ring, in, 480);
+    }
+    for (int k = 0; k < 57; k++) drv_read(ETA_FMT_S32_LE, out, 480, (uint32_t)(56 - k) * 480);
+    assert(drv_get_stats().resyncs == jumps && drv_get_stats().silent == silent);
+    assert((int32_t)eta_get32(out) == 55 << 25);   /* 2 blocks were left, then 57 read: the 55th written */
+    for (int k = 0; k < 58; k++) bae_ring_write(&shm->ring, in, 480);
+    drv_read(ETA_FMT_S32_LE, out, 480, 0);
+    assert(drv_get_stats().resyncs == jumps + 1);
+    for (int i = 0; i < 480; i++) in[2 * i] = in[2 * i + 1] = 0.5f * sinf(2 * (float)M_PI * 1000 * (float)i / 48000);
+
+    /* every send cycle gives the same audio: 125 us (6 frames a read) as 4 ms (192) */
+    static uint8_t whole[1920 * 8], small[1920 * 8];
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t step = pass ? 6 : 192;
+        for (int k = 0; k < 8; k++) {   /* the same 40 ms twice: what the first read finds is the same in both passes */
+            if (k == 4) { bae_ring_resync(&shm->ring); drv_read(ETA_FMT_S32_LE, out, 480, 0); }
+            for (int i = 0; i < 480; i++) in[2 * i] = in[2 * i + 1] = (float)(k % 4 * 480 + i) / 4096;
+            bae_ring_write(&shm->ring, in, 480);
+        }
+        for (uint32_t at = 0; at < 1920; at += step) drv_read(ETA_FMT_S32_LE, (pass ? small : whole) + at * 8, step, 0);
+    }
+    assert(!memcmp(whole, small, sizeof whole) && eta_get32(whole + 1919 * 8) != 0);
+    for (int i = 0; i < 480; i++) in[2 * i] = in[2 * i + 1] = 0.5f * sinf(2 * (float)M_PI * 1000 * (float)i / 48000);
 
     /* processing rate 4x at the source's rate: the effects at 192 kHz, sent at 48 kHz, the tone kept */
     void bae_src_set_processing(uint32_t factor);
@@ -69,9 +102,9 @@ int main(void)
     bae_src_set_processing(4);
     for (int k = 0; k < 20; k++) bae_ring_write(&shm->ring, in, 480);
     static uint8_t o48[480 * 8];
-    drv_read(ETA_FMT_S32_LE, o48, 480);   /* re-sets up at 192 kHz, from 30 ms behind */
+    drv_read(ETA_FMT_S32_LE, o48, 480, 0);   /* re-sets up at 192 kHz, from 30 ms behind */
     for (int k = 0; k < 40; k++) bae_ring_write(&shm->ring, in, 480);
-    drv_read(ETA_FMT_S32_LE, o48, 480); drv_read(ETA_FMT_S32_LE, o48, 480);
+    drv_read(ETA_FMT_S32_LE, o48, 480, 0); drv_read(ETA_FMT_S32_LE, o48, 480, 0);
     assert(bae_src_out_rate() == 192000 && bae_src_stage_rate() == 48000);
     peak = 0;
     for (int i = 0; i < 480 * 2; i++) { double v = fabs((double)(int32_t)eta_get32(o48 + 4 * i) / 2147483648.0); if (v > peak) peak = v; }
@@ -87,13 +120,13 @@ int main(void)
     wire = 192000;
     static uint8_t o4[480 * 4 * 8];
     for (int k = 0; k < 20; k++) bae_ring_write(&shm->ring, in, 480);
-    drv_read(ETA_FMT_S32_LE, o4, 480 * 4);   /* resyncs to 30 ms behind and starts the filter */
+    drv_read(ETA_FMT_S32_LE, o4, 480 * 4, 0);   /* resyncs to 30 ms behind and starts the filter */
     for (int k = 0; k < 20; k++) {
         for (int i = 0; i < 480; i++) in[2 * i] = in[2 * i + 1] = 0.5f * sinf(2 * (float)M_PI * 1000 * (float)((k + 20) * 480 + i) / 48000);
         bae_ring_write(&shm->ring, in, 480);
     }
-    drv_read(ETA_FMT_S32_LE, o4, 480 * 4);
-    drv_read(ETA_FMT_S32_LE, o4, 480 * 4);
+    drv_read(ETA_FMT_S32_LE, o4, 480 * 4, 0);
+    drv_read(ETA_FMT_S32_LE, o4, 480 * 4, 0);
     peak = 0;
     for (int i = 0; i < 480 * 4 * 2; i++) { double v = fabs((double)(int32_t)eta_get32(o4 + 4 * i) / 2147483648.0); if (v > peak) peak = v; }
     assert(peak > 0.49 && peak < 0.51);
@@ -106,7 +139,7 @@ int main(void)
     assert(d.rate == 176400 && d.phys == ETA_PHYS_S24_4);
     wire = 176400;
     static uint8_t dop[64 * 8];
-    drv_read(ETA_FMT_S32_LE, dop, 64);
+    drv_read(ETA_FMT_S32_LE, dop, 64, 0);
     for (int i = 0; i < 64; i++) {   /* DoP markers: 0x05 and 0xFA by turns, the same on both channels */
         uint8_t mk = dop[8 * i + 3], mk2 = dop[8 * i + 7];
         assert(mk == (i % 2 ? 0xFA : 0x05) && mk2 == mk && dop[8 * i] == 0);
@@ -115,19 +148,31 @@ int main(void)
     caps[ncaps++] = (eta_cap_entry){ ETA_FMT_DSD_U32_BE, 352800 };
     d = drv_get_format();
     assert(d.rate == 352800 && d.phys == ETA_PHYS_DSD32);
+    /* the DSD setting: DoP only leaves native DSD256 alone (DSD64 as DoP again); native only never sends DoP */
+    dsd_choice = 2;
+    d = drv_get_format();
+    assert(d.rate == 176400 && d.phys == ETA_PHYS_S24_4);
+    dsd_choice = 1;
+    d = drv_get_format();
+    assert(d.rate == 352800 && d.phys == ETA_PHYS_DSD32);
+    ncaps--;
+    assert(drv_get_format().phys == ETA_PHYS_F32);
+    ncaps++;
+    dsd_choice = 0;
+    drv_get_format();
     wire = 352800;
     static uint8_t dsd[256 * 8];
     for (int k = 0; k < 40; k++) bae_ring_write(&shm->ring, in, 480);
-    drv_read(ETA_FMT_DSD_U32_BE, dsd, 256);
+    drv_read(ETA_FMT_DSD_U32_BE, dsd, 256, 0);
     /* silence from the apps reads as silence, though the DSD bytes aren't zero */
     float zero[2 * 480] = { 0 };
     for (int k = 0; k < 40; k++) bae_ring_write(&shm->ring, zero, 480);
     bae_ring_resync(&shm->ring);
-    drv_read(ETA_FMT_DSD_U32_BE, dsd, 64);
+    drv_read(ETA_FMT_DSD_U32_BE, dsd, 64, 0);
     assert(!bae_src_heard());
     for (int k = 0; k < 40; k++) bae_ring_write(&shm->ring, in, 480);
     bae_ring_resync(&shm->ring);
-    drv_read(ETA_FMT_DSD_U32_BE, dsd, 256);
+    drv_read(ETA_FMT_DSD_U32_BE, dsd, 256, 0);
     /* DSD1024 native (45 Mbit/s a channel, both channels' modulators at once) */
     caps[ncaps++] = (eta_cap_entry){ ETA_FMT_DSD_U32_BE, 1411200 };
     bae_src_set_target(1024);
@@ -136,7 +181,7 @@ int main(void)
     wire = 1411200;
     for (int k = 0; k < 40; k++) bae_ring_write(&shm->ring, in, 480);
     bae_ring_resync(&shm->ring);
-    drv_read(ETA_FMT_DSD_U32_BE, dsd, 256);
+    drv_read(ETA_FMT_DSD_U32_BE, dsd, 256, 0);
     int ones1024 = 0;
     for (int i = 0; i < 256 * 8; i++) ones1024 += __builtin_popcount(dsd[i]);
     assert(ones1024 > 256 * 64 * 0.3 && ones1024 < 256 * 64 * 0.7);
@@ -144,7 +189,7 @@ int main(void)
     wire = 352800;
     for (int k = 0; k < 40; k++) bae_ring_write(&shm->ring, in, 480);
     bae_ring_resync(&shm->ring);
-    drv_read(ETA_FMT_DSD_U32_BE, dsd, 256);
+    drv_read(ETA_FMT_DSD_U32_BE, dsd, 256, 0);
     int ones = 0;
     for (int i = 0; i < 256 * 8; i++) ones += __builtin_popcount(dsd[i]);
     assert(ones > 256 * 64 * 0.3 && ones < 256 * 64 * 0.7);   /* a live bitstream, near half ones */

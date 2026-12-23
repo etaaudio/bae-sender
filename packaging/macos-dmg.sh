@@ -18,6 +18,7 @@ r="$stage/root"
 name=eta-bae-$ver-macOS
 
 make app >/dev/null   # BAE Player, carrying the driver, baed and the scripts
+if LC_ALL=C grep -rqaF "$HOME/" "build/BAE Player.app"; then echo "BAE Player.app holds paths from $HOME: not packaging it" >&2; exit 1; fi
 mkdir -p "$r/Applications"
 cp -R "build/BAE Player.app" "$r/Applications/"
 
