@@ -22,7 +22,9 @@ void bae_sender_mode(int m);   /* 0 normal (idles when silent), 1 priority (alwa
 void bae_sender_rx_pair(const char *hex);
 void bae_sender_rx_output(const char *ids);
 void bae_sender_group(const char *list);
-void bae_sender_set_rx_buffer(uint32_t ms);
+void bae_sender_set_rx_buffer(uint32_t us);   /* asks the receiver; what it can't do shows as last_error in the status */
+void bae_sender_set_cycle(uint32_t us);       /* the send cycle (SPEC 1.6), checked by the caller; eta_send.c saves it */
+void bae_sender_set_dsd(int how);             /* how DSD goes out: 0 auto, 1 native only, 2 DoP; eta_send.c saves it */
 
 /* The BAE device, as the sender's source (source_bae.c): the driver's memory and the effects. */
 #include "bae_shm.h"

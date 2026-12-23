@@ -37,6 +37,7 @@
 #define WORDS  256    /* DSD/DoP frames packed per pass */
 
 uint32_t eta_send_rate(void);
+int eta_send_dsd(void);   /* 0 auto (native if the DAC takes it, else DoP), 1 native only, 2 DoP only */
 uint32_t eta_send_caps(eta_cap_entry *out, uint32_t max);
 
 enum { PCM, NATIVE, DOP };
@@ -67,6 +68,7 @@ static bae_sdm sdm[2];
 static float prev[2];
 static uint8_t bits[2][WORDS * 32 + 256];   /* + one effected sample's worth at DSD1024 */
 static uint32_t nbits, marker;
+static double owed_ms;   /* audio due after this drv_read that the next ones ask for: a late sender's backlog */
 static bool heard;   /* any non-zero sample from the apps in the last drv_read */
 
 bool bae_src_heard(void) { return heard; }
@@ -106,11 +108,12 @@ static bool pcm_ok(const eta_cap_entry *c, uint32_t n, eta_phys p, uint32_t rate
 }
 
 /* How the DAC takes DSD at `bitrate`: NATIVE (DSD_U32 at bitrate / 32), DOP (24-bit PCM at
- * bitrate / 16), or PCM (not at all). */
+ * bitrate / 16), or PCM (not at all, or not the way chosen). */
 static uint32_t dsd_way(const eta_cap_entry *c, uint32_t n, uint32_t bitrate)
 {
-    if (listed(c, n, ETA_FMT_DSD_U32_BE, bitrate / 32) || listed(c, n, ETA_FMT_DSD_U32_LE, bitrate / 32)) return NATIVE;
-    if (pcm_ok(c, n, ETA_PHYS_S24_4, bitrate / 16)) return DOP;
+    int d = eta_send_dsd();
+    if (d != 2 && (listed(c, n, ETA_FMT_DSD_U32_BE, bitrate / 32) || listed(c, n, ETA_FMT_DSD_U32_LE, bitrate / 32))) return NATIVE;
+    if (d != 1 && pcm_ok(c, n, ETA_PHYS_S24_4, bitrate / 16)) return DOP;
     return PCM;
 }
 
@@ -167,7 +170,7 @@ static void at_processing_rate(uint32_t r, uint32_t k, float *wet)
         uint32_t m = (uint32_t)(((k - staged) * mm + l - 1) / l);
         if (!m) m = 1;
         if (m > CHUNK / 2) m = CHUNK / 2;   /* mid holds up to 2x of it */
-        bae_ring_read(&shm->ring, in, m, r, LAG_MS);
+        bae_ring_read(&shm->ring, in, m, r, LAG_MS + owed_ms);   /* the backlog is due, so being that much fuller is no reason to jump */
         for (uint32_t i = 0; i < 2 * m && !heard; i++) heard = in[i] != 0;
         uint32_t n = bae_rs_run(&rs, in, m, mid);
         staged += bae_rs_run(&rs_b, mid, n, stage + 2 * staged);
@@ -255,13 +258,14 @@ static void make_bits(uint32_t r, uint32_t need, uint32_t k_per)
     }
 }
 
-void drv_read(eta_format w, uint8_t *out, uint32_t frames)
+void drv_read(eta_format w, uint8_t *out, uint32_t frames, uint32_t owed)
 {
     static float wet[2 * CHUNK];
     static uint8_t packed[WORDS * 8];
     uint32_t r = atomic_load(&shm->rate), bpf = eta_bytes_per_frame(w), wire = eta_send_rate();
     if (!r) r = 48000;
     heard = false;
+    owed_ms = wire ? owed * 1000.0 / wire : 0;
     uint32_t kind = PCM, b = 0;
     if (w == ETA_FMT_DSD_U32_BE || w == ETA_FMT_DSD_U32_LE) kind = NATIVE, b = wire * 32;
     else if (atomic_load(&plan_kind) == DOP && wire * 16 == atomic_load(&plan_bits)) kind = DOP, b = wire * 16;

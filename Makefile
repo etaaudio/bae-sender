@@ -1,12 +1,13 @@
 # eta-bae build (GNU make 3.81, as shipped with macOS). Design: docs/designs/eta-bae.md, items 3 and 9.
 # ponytail: bench and pkg arrive with Phase 5.
-VERSION  := 0.2.0
+VERSION  := 0.3.0
 MACOS    := 14.2
 TARGET   := aarch64-apple-darwin
 MANIFEST := --manifest-path bae-ffi/Cargo.toml
 RLIB     := bae-ffi/target/$(TARGET)/release/libbae_ffi.a
 CC       := clang -arch arm64 -mmacosx-version-min=$(MACOS)
 CFLAGS   := -O2 -g -std=c11 -Wall -Wextra -Werror
+# What ships is linked with -S: no debug map, which would hold the paths (and user name) of the Mac that built it.
 HAL      := /Library/Audio/Plug-Ins/HAL
 STATE    := /Library/Application Support/BAE
 
@@ -22,7 +23,7 @@ build/BAE.driver: driver/BAEDriver.c driver/Info.plist shared/ring.c shared/ring
 	rm -rf $@
 	mkdir -p $@/Contents/MacOS
 	sed 's/__VERSION__/$(VERSION)/' driver/Info.plist > $@/Contents/Info.plist
-	$(CC) $(CFLAGS) -fvisibility=hidden -bundle -Ishared driver/BAEDriver.c shared/ring.c -framework CoreFoundation -framework CoreAudio -o $@/Contents/MacOS/BAE
+	$(CC) $(CFLAGS) -fvisibility=hidden -Wl,-S -bundle -Ishared driver/BAEDriver.c shared/ring.c -framework CoreFoundation -framework CoreAudio -o $@/Contents/MacOS/BAE
 	rm -rf build/BAE.dSYM; [ ! -d $@/Contents/MacOS/BAE.dSYM ] || mv $@/Contents/MacOS/BAE.dSYM build/
 	codesign --force -s - $@
 
@@ -41,26 +42,39 @@ app: ffi build/bae-player driver daemon
 	date +%s > "$(APP)/Contents/Resources/Install/build"   # which parts are newer: BAE Player never installs older ones
 	codesign --force -s - "$(APP)"
 
-# baed: the effects (app/io.c, Rust DSP) and ETA's eta-send and protocol code (MIT, sender/eta_send.c
-# and sender/eta/), with the BAE driver's shared memory as its source (sender/source_bae.c).
-DAEMON_SRC := daemon/baed.c app/io.c shared/ring.c sender/eta_send.c sender/sender.c sender/source_bae.c sender/resample.c sender/dsd.c $(wildcard sender/eta/*.c)
+# baed: the effects (app/io.c, Rust DSP) and ETA's eta-send (MIT; sender/eta_send.c is BAE's copy of its
+# main.c, the rest is built from ETA itself, the submodule in eta/), with the BAE driver's shared memory as its source (sender/source_bae.c).
+ETA_INC := -Ieta/common -Ieta/linux/eta-send -Ieta/windows   # after -Isender: BAE has its own status.h and player.h
+ETA_SRC := $(addprefix eta/common/,eta_clock.c eta_conf.c eta_format.c eta_proto.c eta_testsignal.c eta_timeline.c) eta/linux/eta-send/net_tx_udp.c
+ifeq ($(wildcard eta/common/eta_proto.c),)
+$(error ETA is missing: git submodule update --init)
+endif
+DAEMON_SRC := daemon/baed.c app/io.c shared/ring.c sender/eta_send.c sender/sender.c sender/source_bae.c sender/resample.c sender/dsd.c $(ETA_SRC)
 DAEMON_OBJ := $(patsubst %.c,build/obj/%.o,$(notdir $(DAEMON_SRC)))
-vpath %.c daemon app shared sender sender/eta
+vpath %.c daemon app shared sender eta/common eta/linux/eta-send
 
 daemon: build/baed
 
-build/obj/%.o: %.c sender/*.h sender/eta/*.h app/*.h shared/*.h
+build/obj/%.o: %.c sender/*.h eta/common/*.h eta/linux/eta-send/net_tx.h eta/windows/source_drv.h app/*.h shared/*.h
 	mkdir -p build/obj
-	$(CC) $(CFLAGS) -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender -Isender/eta -Iapp -c $< -o $@
+	$(CC) $(CFLAGS) -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender $(ETA_INC) -Iapp -c $< -o $@
 
 build/baed: $(DAEMON_OBJ) $(RLIB)
-	$(CC) $(DAEMON_OBJ) $(RLIB) -framework CoreAudio -framework SystemConfiguration -framework CoreFoundation -o $@
+	$(CC) -Wl,-S $(DAEMON_OBJ) $(RLIB) -framework CoreAudio -framework SystemConfiguration -framework CoreFoundation -o $@
 	codesign --force -s - $@
 
 # BAE Player is only the window: io.c for the harmonics readout and preset names, no audio.
-build/bae-player: app/AudioEngine.swift app/BAEPlayer.swift app/Install.swift app/bridging.h build/obj/io.o $(RLIB)
-	swiftc -O -swift-version 5 -target arm64-apple-macos$(MACOS) -parse-as-library -Xcc -Ibae-ffi/include -import-objc-header app/bridging.h \
-		app/BAEPlayer.swift app/AudioEngine.swift app/Install.swift build/obj/io.o $(RLIB) \
+# ETA Player's settings panel (receiver, buffer, send cycle, DSD, network, receivers), taken from ETA as it
+# is, so BAE Player has every setting ETA Player has: everything from `struct EtaPanel` to the file's end.
+# app/AudioEngine.swift stands in for its `Player`.
+build/EtaPanel.swift: eta/mac/App/ETAPlayer.swift
+	mkdir -p build
+	{ echo '// From ETA (eta/mac/App/ETAPlayer.swift). SPDX-License-Identifier: MIT'; echo 'import SwiftUI'; sed -n '/^struct EtaPanel: View/,$$p' $<; } > $@
+	grep -q '^struct EtaPanel: View' $@ || { rm -f $@; echo "ETA's EtaPanel has moved: see eta/mac/App"; exit 1; }
+
+build/bae-player: build/EtaPanel.swift app/AudioEngine.swift app/BAEPlayer.swift app/Install.swift app/bridging.h build/obj/io.o $(RLIB)
+	swiftc -O -Xlinker -S -swift-version 5 -target arm64-apple-macos$(MACOS) -parse-as-library -Xcc -Ibae-ffi/include -import-objc-header app/bridging.h \
+		app/BAEPlayer.swift app/AudioEngine.swift app/Install.swift build/EtaPanel.swift build/obj/io.o $(RLIB) \
 		-framework CoreAudio -framework AudioToolbox -framework ServiceManagement -o $@
 
 $(RLIB): bae-ffi/src/lib.rs bae-ffi/src/dsp.rs bae-ffi/Cargo.toml
@@ -91,8 +105,8 @@ check: $(RLIB)
 	$(CC) -std=c11 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ishared \
 		tests/test_ring.c shared/ring.c -o build/test_ring
 	build/test_ring
-	$(CC) -std=c11 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ibae-ffi/include -Ishared -Isender -Isender/eta -Iapp \
-		tests/test_source.c sender/source_bae.c sender/resample.c sender/dsd.c shared/ring.c app/io.c sender/eta/eta_format.c sender/eta/eta_proto.c $(RLIB) -framework CoreAudio -o build/test_source
+	$(CC) -std=c11 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ibae-ffi/include -Ishared -Isender $(ETA_INC) -Iapp \
+		tests/test_source.c sender/source_bae.c sender/resample.c sender/dsd.c shared/ring.c app/io.c eta/common/eta_format.c eta/common/eta_proto.c $(RLIB) -framework CoreAudio -o build/test_source
 	build/test_source
 	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isender \
 		tests/test_resample.c sender/resample.c -o build/test_resample
@@ -100,7 +114,7 @@ check: $(RLIB)
 	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isender \
 		tests/test_dsd.c sender/dsd.c -o build/test_dsd
 	build/test_dsd
-	$(CC) -std=c11 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender -Isender/eta -Iapp \
+	$(CC) -std=c11 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender $(ETA_INC) -Iapp \
 		tests/test_state.c $(filter-out build/obj/baed.o,$(DAEMON_OBJ)) $(RLIB) -framework CoreAudio -framework SystemConfiguration -framework CoreFoundation -o build/test_state
 	build/test_state
 

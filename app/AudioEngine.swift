@@ -6,6 +6,7 @@
 import AppKit
 import CoreAudio
 import Foundation
+import SystemConfiguration
 import XPC
 
 let etaUID = "com.etaaudio.device"
@@ -69,6 +70,15 @@ func linkLocalInterfaces() -> [String] {
     return names
 }
 
+/// Each interface's name in System Settings ("Wi-Fi", "USB 10/100/1000 LAN"), by BSD name.
+func interfaceLabels() -> [String: String] {
+    var d: [String: String] = [:]
+    for i in SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] ?? [] {
+        if let n = SCNetworkInterfaceGetBSDName(i) as String?, let l = SCNetworkInterfaceGetLocalizedDisplayName(i) as String? { d[n] = l }
+    }
+    return d
+}
+
 /// The interface ETA's own sender uses (`eta status`), if ETA's command-line tool is installed.
 func etaInterface() -> String? {
     for path in ["/usr/local/bin/eta", "/opt/homebrew/bin/eta"] where FileManager.default.isExecutableFile(atPath: path) {
@@ -101,6 +111,11 @@ final class AudioEngine: ObservableObject {
     @Published private(set) var sender: [String: Any] = [:]
     /// The sender's `peers`: the paired receiver(s) ("group") and receivers heard ("seen").
     @Published private(set) var peers: [String: Any] = [:]
+    /// The two as ETA Player's panel (EtaPanel, built from eta/) reads them, and the interfaces to choose from.
+    @Published private(set) var status: [String: Any] = [:]
+    @Published private(set) var interfaces: [String: Any] = [:]
+    /// Why the last command from the panel failed, for an alert.
+    @Published var message: String?
     /// "auto" (baed picks: wired first, then where the receiver answers) or an interface name.
     @Published var iface: String = UserDefaults.standard.string(forKey: "iface") ?? "auto" {
         didSet { UserDefaults.standard.set(iface, forKey: "iface"); sendIface() }
@@ -182,15 +197,43 @@ final class AudioEngine: ObservableObject {
         send("tone") { xpc_dictionary_set_bool($0, "on", on) }
     }
 
-    func unpairSender() { send("unpair") }
-    /// The sender's mode: normal (idles when silent), priority (always ready) or standby (no stream).
-    func setSenderMode(_ m: String) { send("sender_mode") { xpc_dictionary_set_string($0, "value", m) } }
-    /// Revision 1.8: let a sender waiting at the receiver pair (its DEVICE_ID from rx_waiting).
-    func allowPair(_ id: String) { send("rx_pair") { xpc_dictionary_set_string($0, "value", id) } }
-    /// Revision 1.10: the receiver's DACs to play on, the first leading (ids from rx_outputs, 1 to 4).
-    func setOutputs(_ ids: [String]) { let v = ids.joined(separator: " "); send("rx_output") { xpc_dictionary_set_string($0, "value", v) } }
-    /// Revision 1.9: the receivers to play to together, the first leading the clock; [] = one, as before groups.
-    func setGroup(_ ids: [String]) { let v = ids.joined(separator: ","); send("group") { xpc_dictionary_set_string($0, "value", v) } }
+    /// EtaPanel's commands: ETA's status-socket words (docs/status-socket.md), as baed's messages.
+    func run(_ cmd: String) {
+        let w = cmd.split(separator: " ", maxSplits: 1).map(String.init), rest = w.count > 1 ? w[1] : ""
+        switch w[0] {
+        case "interface": iface = rest
+        case "pair": ask("group", rest, cmd)   // BAE's sender picks its receiver with `group`
+        case "group", "cycle", "dsd", "unpair": ask(w[0], rest, cmd)
+        case "sender": ask("sender_mode", rest, cmd)
+        case "rx":     // rx buffer <ms>, rx output <id> ..., rx pair <id>
+            let r = rest.split(separator: " ", maxSplits: 1).map(String.init)
+            if r.count == 2 { ask("rx_" + r[0], r[1], cmd) }
+        default: message = "\(cmd): BAE doesn't have this"
+        }
+    }
+
+    /// One message with its answer: an error goes to `message`.
+    private func ask(_ type: String, _ value: String, _ cmd: String) {
+        let m = xpc_dictionary_create(nil, nil, 0)
+        xpc_dictionary_set_string(m, "type", type)
+        xpc_dictionary_set_string(m, "value", value)
+        xpc_connection_send_message_with_reply(conn, m, DispatchQueue.main) { [weak self] r in
+            let err = xpc_get_type(r) != XPC_TYPE_DICTIONARY ? "BAE's background service isn't answering"
+                : xpc_dictionary_get_string(r, "error").map { String(cString: $0) }
+            MainActor.assumeIsolated { if let err { self?.message = "\(cmd): \(err)" } }
+        }
+    }
+
+    /// `sender` and `peers` for the panel, and the interfaces in etad's shape.
+    private func forPanel() {
+        if case .paused(.noService) = state { status = ["ok": false, "error": "BAE's background service isn't running"] } else { status = sender }
+        // the sender gives the paired receiver by address; the panel and `group` go by DEVICE_ID, which "group" has
+        if var pd = peers["paired"] as? [String: Any], let id = (peers["group"] as? [[String: Any]])?.first?["id"] { pd["id"] = id; peers["paired"] = pd }
+        let up = linkLocalInterfaces(), labels = interfaceLabels()
+        interfaces = ["mode": iface, "interfaces": Array(Set(up + [iface]).subtracting(["auto"])).sorted().map {
+            ["name": $0, "label": labels[$0] ?? $0, "link": up.contains($0)] as [String: Any]
+        }]
+    }
 
     private func tick() {
         refreshChosen()
@@ -203,6 +246,7 @@ final class AudioEngine: ObservableObject {
             xpc_connection_cancel(conn)
             conn = Self.connect()   // try afresh next second
             pushed = false   // baed comes back with what it saved; BAE Player's may be newer
+            forPanel()
             return
         }
         if !pushed { pushed = true; apply(settings); setTone(toneOn); sendIface(); sendOutTarget(); sendKind("filter", filter); sendKind("modulator", modulator); sendKind("proc", processing) }
@@ -218,6 +262,7 @@ final class AudioEngine: ObservableObject {
         guardDB = (j["guard_db"] as? NSNumber)?.floatValue ?? 0
         sender = j["sender"] as? [String: Any] ?? [:]
         peers = j["peers"] as? [String: Any] ?? [:]
+        defer { forPanel() }
         if j["attached"] as? Bool != true { state = .paused(.noDriver); return }
         state = j["running"] as? Bool == true && sender["state"] as? String == "STREAMING" ? .playing : .idle
     }
@@ -235,3 +280,6 @@ final class AudioEngine: ObservableObject {
 
     var oversampling: Int { rate > 0 ? 1 << Int(bae_os_for_rate(UInt32(rate))) : 1 }
 }
+
+/// What EtaPanel (ETA Player's settings, build/EtaPanel.swift) talks to: baed here, etad in ETA Player.
+typealias Player = AudioEngine
