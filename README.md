@@ -4,6 +4,21 @@
 
 > **Status: 0.2.0, pre-release.** Apple Silicon Macs with macOS 14.2 or later, and an ETA receiver. Like ETA, there's no authentication or encryption on the network: use it on a direct cable or a home network you trust. The installer isn't notarized yet.
 
+## The ETA system
+
+[ETA](https://github.com/etaaudio/ETA) is the shared part. The others import a named ETA version, so each release says which ETA is inside.
+
+| Step | Project | What you download |
+|---|---|---|
+| Play and send | [ETA](https://github.com/etaaudio/ETA) | [ETA for Mac and Windows](https://github.com/etaaudio/ETA/releases/latest), with ETA Player |
+| Play and send, with tone controls | **BAE Sender** (this one) | [BAE for Mac](https://github.com/etaaudio/bae-sender/releases/latest), next to ETA |
+| Network | [The ETA protocol](https://github.com/etaaudio/ETA/blob/main/docs/SPEC.md) | nothing: it's what they all speak |
+| Receive, on your own Linux | [ETA](https://github.com/etaaudio/ETA) | [The receiver](https://github.com/etaaudio/ETA/releases/latest) |
+| Receive, a whole system | [ODE](https://github.com/etaaudio/open-design-endpoint-gentoo) | [An SD card image](https://github.com/etaaudio/open-design-endpoint-gentoo/releases): ETA, AirPlay and others, with a web page |
+| Receive, ETA only | [Lyte OS](https://github.com/etaaudio/lyte-os) (experimental) | [An SD card image](https://github.com/etaaudio/lyte-os/releases) for a Raspberry Pi 4 and a direct cable |
+
+This version imports ETA 0.5.0 (`sender/ETA_BASE`), linked as [`eta`](eta).
+
 ## What it does
 
 - **Tone** from the [BAE browser extension](https://github.com/etaaudio/bae) and the [BAE VST](https://github.com/etaaudio/bae-vst), set in **BAE Player**:
@@ -18,7 +33,7 @@
 
 ## Install
 
-1. Download `eta-bae-<version>-macOS.dmg` from [Releases](https://github.com/etaaudio/eta-bae/releases) and open **Install eta-bae.pkg**. It isn't notarized yet: if macOS won't open it, choose **Open Anyway** in System Settings → Privacy & Security. It asks for your password once, and sound stops for a moment while Core Audio restarts.
+1. Download `eta-bae-<version>-macOS.dmg` from [Releases](https://github.com/etaaudio/bae-sender/releases) and open **Install eta-bae.pkg**. It isn't notarized yet: if macOS won't open it, choose **Open Anyway** in System Settings → Privacy & Security. It asks for your password once, and sound stops for a moment while Core Audio restarts.
 2. In Sound settings, choose **BAE** as the output (choose ETA's own output, **ETA**, for bit-perfect ETA).
 3. Open **BAE Player** from Applications for the tone controls and the output rate.
 4. If your receiver already has a sender paired, pair BAE on the receiver: `p` in its eta-tui.
@@ -35,7 +50,8 @@ apps ──▶ BAE device (driver) ──shared memory──▶ baed ──▶ u
 
 - **`driver/`**: the BAE output device, a Core Audio plug-in. It writes what apps play into memory it shares with baed, and runs its clock at the rate baed asks for, so apps play at the DAC's pace and nothing is resampled for drift.
 - **`daemon/`**: **baed**, a background service running as `nobody`. It runs the effects and sends to the receiver; it keeps your settings, so BAE sounds the same with BAE Player closed.
-- **`sender/`**: ETA's own sender (`eta_send.c` and `eta/`, MIT; changes marked `eta-bae:`). `sender/ETA_BASE` names the ETA release it's merged up to; `tools/eta-update.sh <ETA checkout> <tag>` merges a newer one in, keeping BAE's changes, with BAE's source: the resampler (`resample.c`) and the DSD modulator (`dsd.c`).
+- **`eta/`**: ETA itself, a git submodule at the release named in `sender/ETA_BASE`. BAE builds its protocol, clock and network code from here, unchanged.
+- **`sender/`**: BAE's ETA sender: ETA's `eta-send` with BAE's changes (`eta_send.c`, MIT; changes marked `eta-bae:`) and BAE's source for it: the resampler (`resample.c`) and the DSD modulator (`dsd.c`). `tools/eta-update.sh <tag>` moves both to a newer ETA, keeping BAE's changes.
 - **`bae-ffi/`**: the DSP in Rust (`dsp.rs`, copied from bae-vst 0.1.0) with a C interface.
 - **`app/`**: BAE Player, the window (SwiftUI), and the effects' C wrapper (`io.c`).
 
@@ -44,6 +60,7 @@ apps ──▶ BAE device (driver) ──shared memory──▶ baed ──▶ u
 Needs Xcode's command-line tools and Rust (`cargo`).
 
 ```sh
+git clone --recurse-submodules https://github.com/etaaudio/bae-sender && cd bae-sender   # in an older clone: git submodule update --init
 make             # the DSP, the driver, baed and BAE Player, into build/
 make check       # the tests
 sudo make install
@@ -54,6 +71,6 @@ Build as yourself first: under `sudo`, `make install` only copies.
 
 ## Licence
 
-eta-bae is under the [Mozilla Public License 2.0](LICENSE). The ETA code in `sender/` keeps ETA's MIT licence ([sender/eta/LICENSE-ETA](sender/eta/LICENSE-ETA)). `bae-ffi/src/dsp.rs` and `tools/gen-curves.mjs` come from [bae-vst](https://github.com/etaaudio/bae-vst) (those files are MPL-2.0), and the tube curves in `bae-ffi/src/curves.bin` from the [BAE extension](https://github.com/etaaudio/bae). Every source file names its licence in its first lines.
+eta-bae is under the [Mozilla Public License 2.0](LICENSE). The ETA code (`eta/` and `sender/eta_send.c`) keeps ETA's MIT licence ([sender/LICENSE-ETA](sender/LICENSE-ETA)). `bae-ffi/src/dsp.rs` and `tools/gen-curves.mjs` come from [bae-vst](https://github.com/etaaudio/bae-vst) (those files are MPL-2.0), and the tube curves in `bae-ffi/src/curves.bin` from the [BAE extension](https://github.com/etaaudio/bae). Every source file names its licence in its first lines.
 
 Copyright © 2026 ETA Audio LLC.

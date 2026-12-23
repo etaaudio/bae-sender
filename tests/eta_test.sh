@@ -1,20 +1,15 @@
 #!/bin/sh
-# ETA's own tests on BAE's copy of ETA's code:  sh tests/eta_test.sh <ETA checkout at sender/ETA_BASE>
-# 1. Every copied file without an `eta-bae:` change is still byte for byte ETA's (no silent drift).
+# ETA's own tests on the ETA code BAE builds, the submodule in eta/:  sh tests/eta_test.sh
+# 1. eta/ is at the release sender/eta_send.c is merged up to (sender/ETA_BASE).
 # 2. ETA's unit tests for that code (proto against SPEC.md, timeline, clock, format, test signal, config),
-#    built from BAE's copy, under ASan and UBSan, as ETA's tests/run.sh does.
+#    under ASan and UBSan, as ETA's tests/run.sh does.
 # SPDX-License-Identifier: MPL-2.0
 set -eu
-E=$(cd "${1:?usage: sh tests/eta_test.sh <ETA checkout>}" && pwd)
 cd "$(dirname "$0")/.."
-B=$(pwd)/sender/eta BASE=$(cat sender/ETA_BASE) fails=0
-for f in sender/eta/*; do
-    b=${f##*/}
-    grep -q "eta-bae:" "$f" && continue
-    case $b in LICENSE-ETA) src=LICENSE ;; net_tx*) src=linux/eta-send/$b ;; *) src=common/$b ;; esac
-    if git -C "$E" show "$BASE:$src" | cmp -s - "$f"; then :; else echo "FAIL: $f differs from ETA $BASE $src"; fails=$((fails + 1)); fi
-done
-[ $fails -eq 0 ] && echo "ok: sender/eta matches ETA $BASE"
+E=$(pwd)/eta B=$(pwd)/eta/common BASE=$(cat sender/ETA_BASE) fails=0
+git -C "$E" rev-parse -q --verify "refs/tags/$BASE" > /dev/null || git -C "$E" fetch -q origin tag "$BASE" || true
+if [ "$(git -C "$E" rev-parse HEAD)" = "$(git -C "$E" rev-parse -q --verify "$BASE^{commit}")" ]; then echo "ok: eta is ETA $BASE"
+else echo "FAIL: eta isn't at ETA $BASE (sender/ETA_BASE)"; fails=1; fi
 OUT=$(mktemp -d); trap 'rm -rf "$OUT"' EXIT
 CC="cc -std=c11 -Wall -Wextra -Werror -I $B -fsanitize=address,undefined -fno-sanitize-recover=all -g"
 cd "$E"   # test_proto reads docs/SPEC.md

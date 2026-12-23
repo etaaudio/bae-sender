@@ -41,17 +41,22 @@ app: ffi build/bae-player driver daemon
 	date +%s > "$(APP)/Contents/Resources/Install/build"   # which parts are newer: BAE Player never installs older ones
 	codesign --force -s - "$(APP)"
 
-# baed: the effects (app/io.c, Rust DSP) and ETA's eta-send and protocol code (MIT, sender/eta_send.c
-# and sender/eta/), with the BAE driver's shared memory as its source (sender/source_bae.c).
-DAEMON_SRC := daemon/baed.c app/io.c shared/ring.c sender/eta_send.c sender/sender.c sender/source_bae.c sender/resample.c sender/dsd.c $(wildcard sender/eta/*.c)
+# baed: the effects (app/io.c, Rust DSP) and ETA's eta-send (MIT; sender/eta_send.c is BAE's copy of its
+# main.c, the rest is built from ETA itself, the submodule in eta/), with the BAE driver's shared memory as its source (sender/source_bae.c).
+ETA_INC := -Ieta/common -Ieta/linux/eta-send -Ieta/windows   # after -Isender: BAE has its own status.h and player.h
+ETA_SRC := $(addprefix eta/common/,eta_clock.c eta_conf.c eta_format.c eta_proto.c eta_testsignal.c eta_timeline.c) eta/linux/eta-send/net_tx_udp.c
+ifeq ($(wildcard eta/common/eta_proto.c),)
+$(error ETA is missing: git submodule update --init)
+endif
+DAEMON_SRC := daemon/baed.c app/io.c shared/ring.c sender/eta_send.c sender/sender.c sender/source_bae.c sender/resample.c sender/dsd.c $(ETA_SRC)
 DAEMON_OBJ := $(patsubst %.c,build/obj/%.o,$(notdir $(DAEMON_SRC)))
-vpath %.c daemon app shared sender sender/eta
+vpath %.c daemon app shared sender eta/common eta/linux/eta-send
 
 daemon: build/baed
 
-build/obj/%.o: %.c sender/*.h sender/eta/*.h app/*.h shared/*.h
+build/obj/%.o: %.c sender/*.h eta/common/*.h eta/linux/eta-send/net_tx.h eta/windows/source_drv.h app/*.h shared/*.h
 	mkdir -p build/obj
-	$(CC) $(CFLAGS) -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender -Isender/eta -Iapp -c $< -o $@
+	$(CC) $(CFLAGS) -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender $(ETA_INC) -Iapp -c $< -o $@
 
 build/baed: $(DAEMON_OBJ) $(RLIB)
 	$(CC) $(DAEMON_OBJ) $(RLIB) -framework CoreAudio -framework SystemConfiguration -framework CoreFoundation -o $@
@@ -91,8 +96,8 @@ check: $(RLIB)
 	$(CC) -std=c11 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ishared \
 		tests/test_ring.c shared/ring.c -o build/test_ring
 	build/test_ring
-	$(CC) -std=c11 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ibae-ffi/include -Ishared -Isender -Isender/eta -Iapp \
-		tests/test_source.c sender/source_bae.c sender/resample.c sender/dsd.c shared/ring.c app/io.c sender/eta/eta_format.c sender/eta/eta_proto.c $(RLIB) -framework CoreAudio -o build/test_source
+	$(CC) -std=c11 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ibae-ffi/include -Ishared -Isender $(ETA_INC) -Iapp \
+		tests/test_source.c sender/source_bae.c sender/resample.c sender/dsd.c shared/ring.c app/io.c eta/common/eta_format.c eta/common/eta_proto.c $(RLIB) -framework CoreAudio -o build/test_source
 	build/test_source
 	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isender \
 		tests/test_resample.c sender/resample.c -o build/test_resample
@@ -100,7 +105,7 @@ check: $(RLIB)
 	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isender \
 		tests/test_dsd.c sender/dsd.c -o build/test_dsd
 	build/test_dsd
-	$(CC) -std=c11 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender -Isender/eta -Iapp \
+	$(CC) -std=c11 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender $(ETA_INC) -Iapp \
 		tests/test_state.c $(filter-out build/obj/baed.o,$(DAEMON_OBJ)) $(RLIB) -framework CoreAudio -framework SystemConfiguration -framework CoreFoundation -o build/test_state
 	build/test_state
 
