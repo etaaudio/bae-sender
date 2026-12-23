@@ -7,6 +7,7 @@ MANIFEST := --manifest-path bae-ffi/Cargo.toml
 RLIB     := bae-ffi/target/$(TARGET)/release/libbae_ffi.a
 CC       := clang -arch arm64 -mmacosx-version-min=$(MACOS)
 CFLAGS   := -O2 -g -std=c11 -Wall -Wextra -Werror
+# What ships is linked with -S: no debug map, which would hold the paths (and user name) of the Mac that built it.
 HAL      := /Library/Audio/Plug-Ins/HAL
 STATE    := /Library/Application Support/BAE
 
@@ -22,7 +23,7 @@ build/BAE.driver: driver/BAEDriver.c driver/Info.plist shared/ring.c shared/ring
 	rm -rf $@
 	mkdir -p $@/Contents/MacOS
 	sed 's/__VERSION__/$(VERSION)/' driver/Info.plist > $@/Contents/Info.plist
-	$(CC) $(CFLAGS) -fvisibility=hidden -bundle -Ishared driver/BAEDriver.c shared/ring.c -framework CoreFoundation -framework CoreAudio -o $@/Contents/MacOS/BAE
+	$(CC) $(CFLAGS) -fvisibility=hidden -Wl,-S -bundle -Ishared driver/BAEDriver.c shared/ring.c -framework CoreFoundation -framework CoreAudio -o $@/Contents/MacOS/BAE
 	rm -rf build/BAE.dSYM; [ ! -d $@/Contents/MacOS/BAE.dSYM ] || mv $@/Contents/MacOS/BAE.dSYM build/
 	codesign --force -s - $@
 
@@ -59,7 +60,7 @@ build/obj/%.o: %.c sender/*.h eta/common/*.h eta/linux/eta-send/net_tx.h eta/win
 	$(CC) $(CFLAGS) -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender $(ETA_INC) -Iapp -c $< -o $@
 
 build/baed: $(DAEMON_OBJ) $(RLIB)
-	$(CC) $(DAEMON_OBJ) $(RLIB) -framework CoreAudio -framework SystemConfiguration -framework CoreFoundation -o $@
+	$(CC) -Wl,-S $(DAEMON_OBJ) $(RLIB) -framework CoreAudio -framework SystemConfiguration -framework CoreFoundation -o $@
 	codesign --force -s - $@
 
 # BAE Player is only the window: io.c for the harmonics readout and preset names, no audio.
@@ -72,7 +73,7 @@ build/EtaPanel.swift: eta/mac/App/ETAPlayer.swift
 	grep -q '^struct EtaPanel: View' $@ || { rm -f $@; echo "ETA's EtaPanel has moved: see eta/mac/App"; exit 1; }
 
 build/bae-player: build/EtaPanel.swift app/AudioEngine.swift app/BAEPlayer.swift app/Install.swift app/bridging.h build/obj/io.o $(RLIB)
-	swiftc -O -swift-version 5 -target arm64-apple-macos$(MACOS) -parse-as-library -Xcc -Ibae-ffi/include -import-objc-header app/bridging.h \
+	swiftc -O -Xlinker -S -swift-version 5 -target arm64-apple-macos$(MACOS) -parse-as-library -Xcc -Ibae-ffi/include -import-objc-header app/bridging.h \
 		app/BAEPlayer.swift app/AudioEngine.swift app/Install.swift build/EtaPanel.swift build/obj/io.o $(RLIB) \
 		-framework CoreAudio -framework AudioToolbox -framework ServiceManagement -o $@
 
