@@ -42,20 +42,21 @@ app: ffi build/bae-player driver daemon
 	date +%s > "$(APP)/Contents/Resources/Install/build"   # which parts are newer: BAE Player never installs older ones
 	codesign --force -s - "$(APP)"
 
-# baed: the effects (app/io.c, Rust DSP) and ETA's eta-send (MIT; sender/eta_send.c is BAE's copy of its
-# main.c, the rest is built from ETA itself, the submodule in eta/), with the BAE driver's shared memory as its source (sender/source_bae.c).
-ETA_INC := -Ieta/common -Ieta/linux/eta-send -Ieta/windows   # after -Isender: BAE has its own status.h and player.h
-ETA_SRC := $(addprefix eta/common/,eta_clock.c eta_conf.c eta_format.c eta_proto.c eta_testsignal.c eta_timeline.c) eta/linux/eta-send/net_tx_udp.c
-ifeq ($(wildcard eta/common/eta_proto.c),)
-$(error ETA is missing: git submodule update --init)
+# baed: the effects (app/io.c, Rust DSP) and ETA's sender (MIT), built unchanged from the eta-sender submodule; sender/eta_send.c
+# wraps its main.c, with the BAE driver's shared memory as its source (sender/source_bae.c).
+ETA_INC := -Ieta-sender/eta-protocol/common -Ieta-sender/linux/eta-send -Ieta-sender/windows   # after -Isender: BAE has its own status.h and player.h
+ETA_SRC := $(addprefix eta-sender/eta-protocol/common/,eta_clock.c eta_conf.c eta_format.c eta_proto.c eta_testsignal.c eta_timeline.c) eta-sender/linux/eta-send/net_tx_udp.c
+ifeq ($(wildcard eta-sender/eta-protocol/common/eta_proto.c),)
+$(error ETA is missing: git submodule update --init --recursive)
 endif
 DAEMON_SRC := daemon/baed.c app/io.c shared/ring.c sender/eta_send.c sender/sender.c sender/source_bae.c sender/resample.c sender/dsd.c $(ETA_SRC)
 DAEMON_OBJ := $(patsubst %.c,build/obj/%.o,$(notdir $(DAEMON_SRC)))
-vpath %.c daemon app shared sender eta/common eta/linux/eta-send
+vpath %.c daemon app shared sender eta-sender/eta-protocol/common eta-sender/linux/eta-send
 
 daemon: build/baed
 
-build/obj/%.o: %.c sender/*.h eta/common/*.h eta/linux/eta-send/net_tx.h eta/windows/source_drv.h app/*.h shared/*.h
+build/obj/eta_send.o: eta-sender/linux/eta-send/main.c
+build/obj/%.o: %.c sender/*.h eta-sender/eta-protocol/common/*.h eta-sender/linux/eta-send/net_tx.h eta-sender/windows/source_drv.h app/*.h shared/*.h
 	mkdir -p build/obj
 	$(CC) $(CFLAGS) -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender $(ETA_INC) -Iapp -c $< -o $@
 
@@ -64,17 +65,9 @@ build/baed: $(DAEMON_OBJ) $(RLIB)
 	codesign --force -s - $@
 
 # BAE Player is only the window: io.c for the harmonics readout and preset names, no audio.
-# ETA Player's settings panel (receiver, buffer, send cycle, DSD, network, receivers), taken from ETA as it
-# is, so BAE Player has every setting ETA Player has: everything from `struct EtaPanel` to the file's end.
-# app/AudioEngine.swift stands in for its `Player`.
-build/EtaPanel.swift: eta/mac/App/ETAPlayer.swift
-	mkdir -p build
-	{ echo '// From ETA (eta/mac/App/ETAPlayer.swift). SPDX-License-Identifier: MIT'; echo 'import SwiftUI'; sed -n '/^struct EtaPanel: View/,$$p' $<; } > $@
-	grep -q '^struct EtaPanel: View' $@ || { rm -f $@; echo "ETA's EtaPanel has moved: see eta/mac/App"; exit 1; }
-
-build/bae-player: build/EtaPanel.swift app/AudioEngine.swift app/BAEPlayer.swift app/Install.swift app/bridging.h build/obj/io.o $(RLIB)
+build/bae-player: eta-sender/mac/App/EtaPanel.swift app/AudioEngine.swift app/BAEPlayer.swift app/Install.swift app/bridging.h build/obj/io.o $(RLIB)
 	swiftc -O -Xlinker -S -swift-version 5 -target arm64-apple-macos$(MACOS) -parse-as-library -Xcc -Ibae-ffi/include -import-objc-header app/bridging.h \
-		app/BAEPlayer.swift app/AudioEngine.swift app/Install.swift build/EtaPanel.swift build/obj/io.o $(RLIB) \
+		app/BAEPlayer.swift app/AudioEngine.swift app/Install.swift eta-sender/mac/App/EtaPanel.swift build/obj/io.o $(RLIB) \
 		-framework CoreAudio -framework AudioToolbox -framework ServiceManagement -o $@
 
 $(RLIB): bae-ffi/src/lib.rs bae-ffi/src/dsp.rs bae-ffi/Cargo.toml
@@ -106,7 +99,7 @@ check: $(RLIB)
 		tests/test_ring.c shared/ring.c -o build/test_ring
 	build/test_ring
 	$(CC) -std=c11 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ibae-ffi/include -Ishared -Isender $(ETA_INC) -Iapp \
-		tests/test_source.c sender/source_bae.c sender/resample.c sender/dsd.c shared/ring.c app/io.c eta/common/eta_format.c eta/common/eta_proto.c $(RLIB) -framework CoreAudio -o build/test_source
+		tests/test_source.c sender/source_bae.c sender/resample.c sender/dsd.c shared/ring.c app/io.c eta-sender/eta-protocol/common/eta_format.c eta-sender/eta-protocol/common/eta_proto.c $(RLIB) -framework CoreAudio -o build/test_source
 	build/test_source
 	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isender \
 		tests/test_resample.c sender/resample.c -o build/test_resample
@@ -117,6 +110,9 @@ check: $(RLIB)
 	$(CC) -std=c11 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender $(ETA_INC) -Iapp \
 		tests/test_state.c $(filter-out build/obj/baed.o,$(DAEMON_OBJ)) $(RLIB) -framework CoreAudio -framework SystemConfiguration -framework CoreFoundation -o build/test_state
 	build/test_state
+	$(CC) -std=c11 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender $(ETA_INC) -Iapp \
+		tests/test_sender.c $(filter-out build/obj/baed.o,$(DAEMON_OBJ)) $(RLIB) -framework CoreAudio -framework SystemConfiguration -framework CoreFoundation -o build/test_sender
+	build/test_sender
 
 lint:
 	cargo clippy $(MANIFEST) --all-targets -- -D warnings
