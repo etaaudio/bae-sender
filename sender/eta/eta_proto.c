@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: MIT */
 #include "eta_proto.h"
+#include <stdlib.h>
 #include <string.h>
 
 static int check_common(const uint8_t *buf, size_t len)
@@ -176,6 +177,8 @@ void eta_devid_hex(const uint8_t id[ETA_DEVID_LEN], char out[2 * ETA_DEVID_LEN +
 #include <unistd.h>   /* gethostuuid */
 #elif defined(__linux__)
 #include <stdio.h>
+#elif defined(_WIN32)
+#include <windows.h>   /* RegGetValueA: the MachineGuid Windows sets at install */
 #endif
 
 /* ponytail: FNV-1a, not a cryptographic hash. The id only has to be the same for every sender on one
@@ -197,6 +200,13 @@ int eta_host_id(uint8_t out[ETA_DEVID_LEN])
     fclose(f);
     if (k < 32) return -1;
     n += k;
+#elif defined(_WIN32)
+    char g[40];
+    DWORD sz = sizeof g;   /* 36 characters and the NUL; the 64-bit view, also from a 32-bit build */
+    if (RegGetValueA(HKEY_LOCAL_MACHINE, "SOFTWARE\\Microsoft\\Cryptography", "MachineGuid",
+                     RRF_RT_REG_SZ | RRF_SUBKEY_WOW6464KEY, NULL, g, &sz) != ERROR_SUCCESS || sz < 2) return -1;
+    memcpy(src + n, g, sz - 1);
+    n += sz - 1;
 #else
     (void)n;
     return -1;
@@ -207,4 +217,32 @@ int eta_host_id(uint8_t out[ETA_DEVID_LEN])
         for (int i = 0; i < 8; i++) out[half * 8 + i] = (uint8_t)(x >> (8 * i));
     }
     return 0;
+}
+
+uint32_t eta_buffer_parse(const char *ms)
+{
+    char *e;
+    double v = strtod(ms, &e);
+    if (e == ms || *e || !(v >= 0.25 && v <= 500)) return 0;
+    uint32_t us = (uint32_t)(v * 1000 + 0.5);
+    return us >= 10000 && us % 1000 ? 0 : us;
+}
+
+uint32_t eta_buffer_caps(const uint8_t *ms, uint8_t ms_len, const uint8_t *us, uint8_t us_len, uint32_t *smallest)
+{
+    *smallest = 10000;
+    if (us && us_len == 8 && eta_get32(us) >= 250 && eta_get32(us) <= 500000 && eta_get32(us + 4) >= 250) {
+        if (eta_get32(us + 4) < 10000) *smallest = eta_get32(us + 4);
+        return eta_get32(us);
+    }
+    uint32_t v = ms && ms_len == 2 ? eta_get16(ms) : 0;
+    return (v ? v : 50) * 1000;   /* the default without BUFFER_MS */
+}
+
+size_t eta_buffer_set(uint32_t us, uint8_t val[4], uint8_t *tag)
+{
+    *tag = us < 10000 ? ETA_TAG_BUFFER_US : ETA_TAG_BUFFER_MS;
+    if (us < 10000) { eta_put32(val, us); return 4; }
+    eta_put16(val, (uint16_t)(us / 1000));
+    return 2;
 }

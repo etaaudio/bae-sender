@@ -67,6 +67,7 @@ static bae_sdm sdm[2];
 static float prev[2];
 static uint8_t bits[2][WORDS * 32 + 256];   /* + one effected sample's worth at DSD1024 */
 static uint32_t nbits, marker;
+static double owed_ms;   /* audio due after this drv_read that the next ones ask for: a late sender's backlog */
 static bool heard;   /* any non-zero sample from the apps in the last drv_read */
 
 bool bae_src_heard(void) { return heard; }
@@ -167,7 +168,7 @@ static void at_processing_rate(uint32_t r, uint32_t k, float *wet)
         uint32_t m = (uint32_t)(((k - staged) * mm + l - 1) / l);
         if (!m) m = 1;
         if (m > CHUNK / 2) m = CHUNK / 2;   /* mid holds up to 2x of it */
-        bae_ring_read(&shm->ring, in, m, r, LAG_MS);
+        bae_ring_read(&shm->ring, in, m, r, LAG_MS + owed_ms);   /* the backlog is due, so being that much fuller is no reason to jump */
         for (uint32_t i = 0; i < 2 * m && !heard; i++) heard = in[i] != 0;
         uint32_t n = bae_rs_run(&rs, in, m, mid);
         staged += bae_rs_run(&rs_b, mid, n, stage + 2 * staged);
@@ -255,13 +256,14 @@ static void make_bits(uint32_t r, uint32_t need, uint32_t k_per)
     }
 }
 
-void drv_read(eta_format w, uint8_t *out, uint32_t frames)
+void drv_read(eta_format w, uint8_t *out, uint32_t frames, uint32_t owed)
 {
     static float wet[2 * CHUNK];
     static uint8_t packed[WORDS * 8];
     uint32_t r = atomic_load(&shm->rate), bpf = eta_bytes_per_frame(w), wire = eta_send_rate();
     if (!r) r = 48000;
     heard = false;
+    owed_ms = wire ? owed * 1000.0 / wire : 0;
     uint32_t kind = PCM, b = 0;
     if (w == ETA_FMT_DSD_U32_BE || w == ETA_FMT_DSD_U32_LE) kind = NATIVE, b = wire * 32;
     else if (atomic_load(&plan_kind) == DOP && wire * 16 == atomic_load(&plan_bits)) kind = DOP, b = wire * 16;

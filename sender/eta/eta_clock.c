@@ -41,12 +41,14 @@ int64_t eta_clock_on_status(eta_clock *c, uint64_t sender_pos, uint64_t played_p
 
     /* Integrate unless paused, or unless the output is pinned at the cap and
      * the error would push it further (anti-windup). */
-    double p = ETA_KP_PPM_PER_MS * err;
-    double want = -(p + ETA_KI_PPM_PER_MS_S * (c->integral + err * dt)) * 1000.0;
+    bool tight = c->target_ms < ETA_BUFFER_MIN_MS;
+    double kp = tight ? ETA_KP_TIGHT : ETA_KP_PPM_PER_MS, ki = tight ? ETA_KI_TIGHT : ETA_KI_PPM_PER_MS_S;
+    double p = kp * err;
+    double want = -(p + ki * (c->integral + err * dt)) * 1000.0;
     bool pinned = (want > ETA_PPB_CAP && err < 0) || (want < -ETA_PPB_CAP && err > 0);
     if (!c->paused && !pinned) c->integral += err * dt;
 
-    double target = -(p + ETA_KI_PPM_PER_MS_S * c->integral) * 1000.0;
+    double target = -(p + ki * c->integral) * 1000.0;
     if (target > ETA_PPB_CAP) target = ETA_PPB_CAP;
     if (target < -ETA_PPB_CAP) target = -ETA_PPB_CAP;
 
@@ -55,6 +57,14 @@ int64_t eta_clock_on_status(eta_clock *c, uint64_t sender_pos, uint64_t played_p
     if (d < -step) d = -step;
     c->ppb += (int64_t)d;
     return c->ppb;
+}
+
+uint64_t eta_clock_sent(const eta_clock *c, uint64_t sender_pos, uint64_t last_send_ns, uint64_t now_ns, uint32_t cycle_us)
+{
+    int64_t cycle = (int64_t)cycle_us * 1000, since = (int64_t)(now_ns - last_send_ns);
+    if (since < 0) since = 0;
+    if (since > cycle) since = cycle;   /* a late or stopped sender: nothing more has left */
+    return sender_pos + (uint64_t)((since - cycle / 2) * (int64_t)c->frame_rate / 1000000000);   /* level is signed */
 }
 
 int64_t eta_clock_tick(eta_clock *c, uint64_t now_ns)
@@ -81,5 +91,14 @@ void eta_clock_set_target(eta_clock *c, uint32_t ms)
 {
     if (ms < ETA_BUFFER_MIN_MS) ms = ETA_BUFFER_MIN_MS;
     if (ms > ETA_BUFFER_MAX_MS) ms = ETA_BUFFER_MAX_MS;
+    c->target_ms = ms;
+}
+
+void eta_clock_set_target_us(eta_clock *c, uint32_t us)
+{
+    double ms = (us < ETA_BUFFER_MIN_US ? ETA_BUFFER_MIN_US : us > ETA_BUFFER_MAX_MS * 1000 ? ETA_BUFFER_MAX_MS * 1000 : us) / 1000.0;
+    /* the integral is in ms x s, so its share of the offset would jump with the gain */
+    bool was = c->target_ms < ETA_BUFFER_MIN_MS, is = ms < ETA_BUFFER_MIN_MS;
+    if (was != is) c->integral *= is ? ETA_KI_PPM_PER_MS_S / ETA_KI_TIGHT : ETA_KI_TIGHT / ETA_KI_PPM_PER_MS_S;
     c->target_ms = ms;
 }

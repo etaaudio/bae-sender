@@ -18,11 +18,11 @@
 #define ETA_MAX_PACKET   8960
 #define ETA_MIN_PACKET   1232   /* IPv6's smallest link (1,280) less 48: a smaller MAX_PACKET is a broken peer */
 #define ETA_CTRL_MAX     1500          /* SPEC 2.4; PROBE is the exception */
-#define ETA_CYCLE_US     500           /* default cycle; revision 1.6: 250..4000 in steps of 250 */
-#define ETA_CYCLE_MIN_US 250
+#define ETA_CYCLE_US     500           /* default cycle; revision 1.6: 250..4000 in steps of 250; revision 1.12: 125 too */
+#define ETA_CYCLE_MIN_US 125
 #define ETA_CYCLE_MAX_US 4000
 #define ETA_CYCLE_STEP_US 250
-static inline int eta_cycle_ok(unsigned us) { return us >= ETA_CYCLE_MIN_US && us <= ETA_CYCLE_MAX_US && us % ETA_CYCLE_STEP_US == 0; }
+static inline int eta_cycle_ok(unsigned us) { return us == ETA_CYCLE_MIN_US || (us && us <= ETA_CYCLE_MAX_US && us % ETA_CYCLE_STEP_US == 0); }
 
 /* Message types (SPEC 7.1). */
 enum {
@@ -79,6 +79,7 @@ enum {
     ETA_TAG_ERROR_TEXT        = 0x21,
     ETA_TAG_WAITING           = 0x22,   /* revision 1.8: in CAPS, a sender waiting to pair: DEVICE_ID (16), name length (1), name */
     ETA_TAG_SYNC_LAG          = 0x23,   /* revision 1.9: in STATUS, lag ns (signed 4) then slips (4) (SPEC 10.3) */
+    ETA_TAG_BUFFER_US         = 0x25,   /* revision 1.12: the buffer level, us (4); in CAPS then the smallest it can do (4) */
     ETA_TAG_TARGET_LAG        = 0x24,   /* revision 1.9: in SYNC, the lag to hold, ns (signed 4) */
 };
 
@@ -179,6 +180,14 @@ int eta_ctrl_next_tlv(const uint8_t *buf, size_t len, size_t *off,
 /* Index of a control packet's TLVs: the last value of each tag (SPEC 6.2:
  * a repeated single-value tag takes its last value). Returns 0 or -ETA_ETLV. */
 typedef struct { const uint8_t *v[256]; uint8_t n[256]; } eta_tlv_index;
+
+/* Buffer levels in us (revision 1.12). "1.5", "20": ms as people write it, whole from 10 up as BUFFER_MS carries it;
+ * 0 if it isn't one. */
+uint32_t eta_buffer_parse(const char *ms);
+/* The level CAPS asks for, and the smallest the receiver can do (10 ms if it doesn't say). */
+uint32_t eta_buffer_caps(const uint8_t *ms, uint8_t ms_len, const uint8_t *us, uint8_t us_len, uint32_t *smallest);
+/* One SET entry for a level: BUFFER_MS from 10 ms up, which every receiver with SET knows, else BUFFER_US. */
+size_t eta_buffer_set(uint32_t us, uint8_t val[4], uint8_t *tag);
 int eta_tlv_index_build(const uint8_t *buf, size_t len, eta_tlv_index *t);
 
 /* A list tag (VERSIONS, FORMATS) joined across repeats into out. Returns the
