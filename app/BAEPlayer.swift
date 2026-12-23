@@ -306,6 +306,16 @@ struct Pills: View {
     }
 }
 
+extension View {
+    /// Dimmed, with why, while a choice would change nothing: still there to see.
+    @ViewBuilder func unused(_ off: Bool, _ why: String) -> some View {
+        VStack(alignment: .leading, spacing: 0) {
+            self.disabled(off).opacity(off ? 0.45 : 1)
+            if off { Text(why).font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4) }
+        }
+    }
+}
+
 struct FlowRow: Layout {
     var spacing: CGFloat = 5
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
@@ -765,9 +775,8 @@ struct PlayerView: View {
     @ObservedObject var parts: SystemParts
     @State private var presetName = ""
     @State private var pasted = ""
-    @State private var showPresets = false
-    @State private var showOutput = false
-    @State private var showCustomize = false
+    @State private var showPresets = true
+    @State private var showCustomize = true
     @AppStorage("toneOpen") private var toneOpen = true
     // Each effect card folds on its header; its round button alone turns it on or off.
     @AppStorage("bmOpen") private var bmOpen = true
@@ -775,8 +784,37 @@ struct PlayerView: View {
     @AppStorage("xfOpen") private var xfOpen = true
     @State private var warnedLevel = false
     @State private var askLevel = false
+    @State private var askUnpair = false
 
+    /// The sound on the left (BAE's own), the receiver and connection on the right: ETA Player's own panel.
     var body: some View {
+        HStack(spacing: 0) {
+            sound.frame(minWidth: 520, idealWidth: 560, maxWidth: 640)
+            Divider()
+            VStack(spacing: 0) {
+                EtaPanel(p: engine).scrollContentBackground(.hidden)
+                Divider()
+                HStack {
+                    Text("Let another sender use this receiver").foregroundStyle(Color.soft)
+                    Spacer()
+                    Button("Unpair…") { askUnpair = true }.disabled(engine.status["paired"] as? Bool != true)
+                }.padding(.horizontal, 20).padding(.vertical, 10)
+            }
+            .frame(minWidth: 380, idealWidth: 420, maxWidth: 480)
+            .confirmationDialog("Unpair BAE from the receiver?", isPresented: $askUnpair) {
+                Button("Unpair", role: .destructive) { engine.run("unpair") }
+            } message: { Text("BAE looks for a receiver again straight away. To keep it off this one, set Sender to Standby first.") }
+        }
+        .frame(minHeight: 640, idealHeight: 860)
+        .background(Color.paper)
+        .foregroundStyle(Color.ink)
+        .font(.system(size: 13))
+        .alert("BAE", isPresented: Binding(get: { engine.message != nil }, set: { if !$0 { engine.message = nil } })) {
+            Button("OK") { engine.message = nil }
+        } message: { Text(engine.message ?? "") }
+    }
+
+    private var sound: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if parts.state != .ok { installCard.padding(.bottom, 12) }
@@ -795,10 +833,6 @@ struct PlayerView: View {
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: toneOpen)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in parts.refresh() }
-        .frame(minWidth: 560, idealWidth: 560, maxWidth: 640, minHeight: 760, idealHeight: 900)
-        .background(Color.paper)
-        .foregroundStyle(Color.ink)
-        .font(.system(size: 13))
         .alert("Turn Tone off?", isPresented: $askLevel) {
             Button("Cancel", role: .cancel) {}
             Button("Turn off") { warnedLevel = true; m.toneOn = false }
@@ -892,19 +926,18 @@ struct PlayerView: View {
                             Text("OUTPUT").font(monoLabel).tracking(1.7)
                             Spacer()
                             Text(receiverText).fontWeight(.semibold)
-                            Text(showOutput ? "▾" : "▸").font(.system(size: 11)).foregroundStyle(Color.soft)
-                        }.contentShape(Rectangle()).onTapGesture { showOutput.toggle() }
+                        }
+                        if looking { Text(pairingNote).font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4) }
                         Knob(label: "Gain", value: $m.gain, range: -20...20, step: 0.5, format: { $0 == 0 ? "0 dB" : "\($0 > 0 ? "+" : "")\($0.formatted()) dB" },
                              tint: m.gain > 0 ? .asked : .calm, onChange: m.changed)
-                        Picker("Sender", selection: Binding(get: { engine.sender["sender_mode"] as? String ?? "normal" },
-                                                            set: { engine.setSenderMode($0) })) {
-                            Text("Priority").tag("priority")
-                            Text("Normal").tag("normal")
-                            Text("Standby").tag("standby")
-                        }.pickerStyle(.segmented).padding(.top, 10)
                         if m.gain > 0 && !m.guardOn {
                             Text("Above 0 dB with the peak guard off, it will clip.").font(.system(size: 12)).foregroundStyle(Color.asked).padding(.top, 4)
                         }
+                        Picker("Peak guard", selection: Binding(get: { m.guardOn }, set: { m.guardOn = $0; m.changed() })) {
+                            Text("Intelligent (peak limiter)").tag(true); Text("Off").tag(false)
+                        }.padding(.top, 10)
+                        Text(m.guardOn ? "Holds peaks at −0.3 dBFS as they come, like a mastering limiter." : "Off: B-Mode and Harmonics can clip.")
+                            .foregroundStyle(Color.soft).padding(.top, 6)
                         Picker("Output rate", selection: $engine.outTarget) {
                             Text("Same as source").tag(0)
                             Text(engine.dacRates.last.map { "Highest the DAC takes (\(khz(Float64($0))))" } ?? "Highest the DAC takes").tag(1)
@@ -913,7 +946,7 @@ struct PlayerView: View {
                             }
                             ForEach(0..<engine.dsdHow.count, id: \.self) { i in
                                 let n = 64 << i, how = engine.dsdHow[i]
-                                Text("DSD\(n)" + (how == 1 ? "" : how == 2 ? " (DoP)" : " (the DAC doesn't take it)")).tag(n)
+                                Text("DSD\(n)" + (how == 1 ? "" : how == 2 ? " (DoP)" : " (not with this DAC and DSD setting)")).tag(n)
                             }
                         }.padding(.top, 10)
                         Picker("Processing rate", selection: $engine.processing) {
@@ -929,7 +962,7 @@ struct PlayerView: View {
                                 Text(line).font(.system(size: 12, design: .monospaced))
                             }.font(.system(size: 12)).padding(.top, 6)
                         }
-                        if engine.outTarget != 0 || engine.processing > 1 {
+                        Group {
                             Picker("Upsampling filter", selection: $engine.filter) {
                                 Text("Linear phase").tag(0); Text("Long linear phase").tag(1); Text("Minimum phase").tag(2)
                                 Text("Sinc").tag(4)
@@ -939,36 +972,23 @@ struct PlayerView: View {
                                   2: "No ringing before sharp sounds; all of it after, as in analogue filters.",
                                   4: "Near brick-wall: flat to 21.6 kHz (at 44.1 kHz), its images 150 dB down; the longest ringing."][engine.filter] ?? "")
                                 .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
-                        }
-                        if engine.outTarget >= 64 && engine.outTarget <= 1024 {
+                        }.unused(engine.outTarget == 0 && engine.processing <= 1, "Used when the output or processing rate is above your music's.")
+                        Group {
                             Picker("DSD modulator", selection: $engine.modulator) {
                                 Text("Standard (5th order)").tag(0); Text("Precision (7th order)").tag(1)
                             }.padding(.top, 10)
                             Text(engine.modulator == 0 ? "Noise pushed above the audio band from 0 Hz up."
                                                        : "Lower noise near 20 kHz: about 18 dB at DSD64; little difference from DSD256 up.")
                                 .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
-                        }
-                        if m.toneOn && (m.harmOn || m.guardOn) {   // it changes nothing for the other effects
+                        }.unused(!(64...1024).contains(engine.outTarget), "Used when the output rate is DSD.")
+                        Group {
                             Picker("Harmonics oversampling", selection: Binding(get: { m.os }, set: { m.os = $0; m.changed() })) {
                                 Text("Auto (\(engine.oversampling)x)").tag(255)
                                 Text("Off").tag(0); Text("2x").tag(1); Text("4x").tag(2); Text("8x").tag(3); Text("16x").tag(4)
                             }.padding(.top, 10)
                             Text("Room above 20 kHz for the harmonics Harmonics and the peak guard create, so they don't fold back as aliasing. B-Mode, Crossfeed and Gain create none, so they don't need it.")
                                 .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
-                        }
-                        if showOutput {
-                            Text(pairingNote).foregroundStyle(Color.soft).padding(.top, 8)
-                            receivers
-                            Picker("Network", selection: $engine.iface) {
-                                Text(engine.activeIface.isEmpty ? "Automatic" : "Automatic (\(engine.activeIface))").tag("auto")
-                                ForEach(Array(Set(linkLocalInterfaces() + [engine.iface]).subtracting(["auto"])).sorted(), id: \.self) { Text($0).tag($0) }
-                            }.padding(.top, 6)
-                            Picker("Peak guard", selection: Binding(get: { m.guardOn }, set: { m.guardOn = $0; m.changed() })) {
-                                Text("Intelligent (peak limiter)").tag(true); Text("Off").tag(false)
-                            }.padding(.top, 10)
-                            Text(m.guardOn ? "Holds peaks at −0.3 dBFS as they come, like a mastering limiter." : "Off: B-Mode and Harmonics can clip.")
-                                .foregroundStyle(Color.soft).padding(.top, 6)
-                        }
+                        }.unused(!m.toneOn || !(m.harmOn || m.guardOn), "Used when Harmonics or the peak guard is on.")
                     }
                 }
             }
@@ -1042,98 +1062,10 @@ struct PlayerView: View {
         }
     }
 
-    private struct Rx: Identifiable { let id: String; let name: String; let member: [String: Any]? }
-
-    /// Who we play to now, in order (the first leads): the group's selections, or the one paired receiver.
-    private var groupIDs: [String] {
-        if let gr = engine.sender["group"] as? [[String: Any]] { return gr.compactMap { $0["select"] as? String } }
-        // peers' "paired" id is the receiver's address; `group` matches a DEVICE_ID or name, so use "group"'s
-        if let p = (engine.peers["group"] as? [[String: Any]])?.first, let id = p["id"] as? String { return [id] }
-        return []
-    }
-
-    /// Receivers: the group's members (or the paired one), then the others heard.
-    private var receiverRows: [Rx] {
-        var rows: [Rx] = []
-        if let gr = engine.sender["group"] as? [[String: Any]] {
-            rows = gr.map { Rx(id: $0["select"] as? String ?? "", name: ($0["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? $0["select"] as? String ?? "", member: $0) }
-        } else if let p = (engine.peers["group"] as? [[String: Any]])?.first, let id = p["id"] as? String {
-            rows = [Rx(id: id, name: (p["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id, member: nil)]
-        }
-        let have = Set(rows.map(\.id) + ((engine.sender["group"] as? [[String: Any]])?.compactMap { $0["id"] as? String } ?? []))
-        for s in engine.peers["seen"] as? [[String: Any]] ?? [] {
-            guard let id = s["id"] as? String, !have.contains(id) else { continue }
-            rows.append(Rx(id: id, name: (s["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id, member: nil))
-        }
-        return rows
-    }
-
-    /// A group member's role and sync, as ETA Player shows it.
-    private func roleText(_ m: [String: Any]) -> String {
-        let role = m["role"] as? String ?? ""
-        var t = role == "leader" ? "leads" : role
-        if role == "follower", let e = (m["sync_error_us"] as? NSNumber)?.doubleValue { t += String(format: " · %+.0f µs", e) }
-        if let s = (m["slips"] as? NSNumber)?.intValue, s > 0 { t += " · \(s) slips" }
-        if let err = m["last_error"] as? String { t += " · \(err)" }
-        return t
-    }
-
-    /// ETA Player's Receivers list: tick receivers to play together (beta, the first ticked leads the clock);
-    /// the first one's DACs under it (tick several to play them in sync); senders waiting to pair, with Allow.
-    @ViewBuilder private var receivers: some View {
-        let ids = groupIDs, rows = receiverRows
-        let outs = (engine.sender["rx_outputs"] as? [[String: Any]] ?? []).compactMap { o -> (id: String, name: String, on: Bool, leads: Bool)? in
-            guard let id = o["id"] as? String else { return nil }
-            return (id, (o["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id, o["current"] as? Bool == true, o["leader"] as? Bool == true)
-        }
-        let playing = outs.filter(\.on).sorted { $0.leads && !$1.leads }.map(\.id)
-        Text("RECEIVERS").font(monoLabel).tracking(1.7).foregroundStyle(Color.soft).padding(.top, 12)
-        if rows.isEmpty { Text("None heard yet.").foregroundStyle(Color.soft).padding(.top, 4) }
-        ForEach(Array(rows.enumerated()), id: \.element.id) { i, r in
-            let on = ids.contains(r.id)
-            HStack {
-                Toggle(r.name, isOn: Binding(get: { on }, set: { want in
-                    engine.setGroup(want ? ids + [r.id] : ids.filter { $0 != r.id })
-                })).disabled(on && ids.count == 1)   // always one receiver; unpair moves BAE to another
-                Spacer()
-                if let m = r.member, ids.count > 1 { Text(roleText(m)).font(.system(size: 12)).foregroundStyle(Color.soft) }
-            }.padding(.top, 4)
-            if i == 0 && on {
-                ForEach(outs, id: \.id) { o in
-                    HStack {
-                        Toggle(o.name, isOn: Binding(get: { o.on }, set: { want in
-                            engine.setOutputs(want ? playing + [o.id] : playing.filter { $0 != o.id })
-                        })).disabled(o.on && playing.count == 1 || !o.on && playing.count >= 4)
-                        Spacer()
-                        if o.leads && playing.count > 1 { Text("leads").font(.system(size: 12)).foregroundStyle(Color.soft) }
-                    }.padding(.leading, 20).padding(.top, 2)
-                }
-            }
-        }
-        if ids.count > 1 {
-            Text("Playing together is beta: the first ticked leads the clock, the others hold its timing.")
-                .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
-        }
-        let waiting = engine.sender["rx_waiting"] as? [[String: Any]] ?? []
-        if !waiting.isEmpty {
-            Text("WAITING TO PAIR").font(monoLabel).tracking(1.7).foregroundStyle(Color.soft).padding(.top, 12)
-            ForEach(waiting.indices, id: \.self) { i in
-                let w = waiting[i], id = w["id"] as? String ?? ""
-                HStack {
-                    Text((w["name"] as? String).flatMap { $0.isEmpty ? nil : $0 } ?? id)
-                    Spacer()
-                    Button("Allow") { engine.allowPair(id) }
-                }.padding(.top, 4)
-            }
-        }
-    }
+    private var looking: Bool { ["DISCOVERING", "FAULT", "", "RESTARTING"].contains(engine.sender["state"] as? String ?? "") }
 
     private var pairingNote: String {
-        let st = engine.sender["state"] as? String ?? ""
-        if ["DISCOVERING", "FAULT", "", "RESTARTING"].contains(st) {
-            return "BAE is its own ETA sender\(engine.activeIface.isEmpty ? "" : " on \(engine.activeIface)"). If the receiver already has a sender, pair BAE from the receiver: press p in eta-tui there."
-        }
-        return "BAE Player sends to the receiver as its own sender. The receiver plays the newest music, from BAE or from the Mac's ETA."
+        "BAE is its own ETA sender\(engine.activeIface.isEmpty ? "" : " on \(engine.activeIface)"). If the receiver already has a sender, pair BAE from the receiver: press p in eta-tui there."
     }
 
     private var engineNote: String {

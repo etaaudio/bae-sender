@@ -20,7 +20,9 @@ void bae_src_set_target(uint32_t hz);
 static uint32_t wire = 48000;
 static eta_cap_entry caps[32];
 static uint32_t ncaps;
+static int dsd_choice;
 uint32_t eta_send_rate(void) { return wire; }
+int eta_send_dsd(void) { return dsd_choice; }
 uint32_t eta_send_caps(eta_cap_entry *out, uint32_t max)
 {
     uint32_t n = ncaps < max ? ncaps : max;
@@ -80,6 +82,20 @@ int main(void)
     assert(drv_get_stats().resyncs == jumps + 1);
     for (int i = 0; i < 480; i++) in[2 * i] = in[2 * i + 1] = 0.5f * sinf(2 * (float)M_PI * 1000 * (float)i / 48000);
 
+    /* every send cycle gives the same audio: 125 us (6 frames a read) as 4 ms (192) */
+    static uint8_t whole[1920 * 8], small[1920 * 8];
+    for (int pass = 0; pass < 2; pass++) {
+        uint32_t step = pass ? 6 : 192;
+        for (int k = 0; k < 8; k++) {   /* the same 40 ms twice: what the first read finds is the same in both passes */
+            if (k == 4) { bae_ring_resync(&shm->ring); drv_read(ETA_FMT_S32_LE, out, 480, 0); }
+            for (int i = 0; i < 480; i++) in[2 * i] = in[2 * i + 1] = (float)(k % 4 * 480 + i) / 4096;
+            bae_ring_write(&shm->ring, in, 480);
+        }
+        for (uint32_t at = 0; at < 1920; at += step) drv_read(ETA_FMT_S32_LE, (pass ? small : whole) + at * 8, step, 0);
+    }
+    assert(!memcmp(whole, small, sizeof whole) && eta_get32(whole + 1919 * 8) != 0);
+    for (int i = 0; i < 480; i++) in[2 * i] = in[2 * i + 1] = 0.5f * sinf(2 * (float)M_PI * 1000 * (float)i / 48000);
+
     /* processing rate 4x at the source's rate: the effects at 192 kHz, sent at 48 kHz, the tone kept */
     void bae_src_set_processing(uint32_t factor);
     uint32_t bae_src_out_rate(void), bae_src_stage_rate(void);
@@ -132,6 +148,18 @@ int main(void)
     caps[ncaps++] = (eta_cap_entry){ ETA_FMT_DSD_U32_BE, 352800 };
     d = drv_get_format();
     assert(d.rate == 352800 && d.phys == ETA_PHYS_DSD32);
+    /* the DSD setting: DoP only leaves native DSD256 alone (DSD64 as DoP again); native only never sends DoP */
+    dsd_choice = 2;
+    d = drv_get_format();
+    assert(d.rate == 176400 && d.phys == ETA_PHYS_S24_4);
+    dsd_choice = 1;
+    d = drv_get_format();
+    assert(d.rate == 352800 && d.phys == ETA_PHYS_DSD32);
+    ncaps--;
+    assert(drv_get_format().phys == ETA_PHYS_F32);
+    ncaps++;
+    dsd_choice = 0;
+    drv_get_format();
     wire = 352800;
     static uint8_t dsd[256 * 8];
     for (int k = 0; k < 40; k++) bae_ring_write(&shm->ring, in, 480);

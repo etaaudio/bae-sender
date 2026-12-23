@@ -8,6 +8,7 @@
  * Runs as nobody from /Library/LaunchDaemons/com.etaaudio.baed.plist. Design: docs/designs/eta-bae.md,
  * revision 6. */
 #include "bae_shm.h"
+#include "eta_proto.h"
 #include "io.h"
 #include "sender.h"
 #include <ctype.h>
@@ -229,6 +230,26 @@ static bool is_hex32(const char *v)
     return true;
 }
 
+/* `cycle <us>`, `rx_buffer <ms>` and `dsd auto|native|dop`: asked of the sender, or why not. */
+static const char *sender_setting(const char *t, const char *v)
+{
+    if (!strcmp(t, "cycle")) {
+        char *e;
+        unsigned long us = strtoul(v, &e, 10);
+        if (!isdigit((unsigned char)*v) || *e || us > 4000 || !eta_cycle_ok((unsigned)us)) return "cycle: 125 us, or 250 to 4000 in steps of 250";
+        bae_sender_set_cycle((uint32_t)us);
+    } else if (!strcmp(t, "rx_buffer")) {
+        uint32_t us = eta_buffer_parse(v);
+        if (!us) return "rx_buffer: 0.25 to 500 ms, whole ms from 10 up";
+        bae_sender_set_rx_buffer(us);
+    } else {
+        int how = !strcmp(v, "auto") ? 0 : !strcmp(v, "native") ? 1 : !strcmp(v, "dop") ? 2 : -1;
+        if (how < 0) return "dsd: auto, native or dop";
+        bae_sender_set_dsd(how);
+    }
+    return NULL;
+}
+
 /* unpair: root or a member of admin (gid 80), as etad does for pair_reset. */
 static bool is_admin(xpc_connection_t p)
 {
@@ -329,7 +350,6 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
     } else if (!strcmp(t, "modulator")) {
         st.modulator = (uint8_t)xpc_dictionary_get_uint64(msg, "kind");
         bae_src_set_modulator(st.modulator);
-    bae_src_set_processing(st.proc);
         save();
     } else if (!strcmp(t, "proc")) {
         st.proc = (uint8_t)xpc_dictionary_get_uint64(msg, "kind");
@@ -343,6 +363,9 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
         else if (!strcmp(t, "rx_output")) { if (clean_list(v, ' ', 1, 4)) bae_sender_rx_output(v); else xpc_dictionary_set_string(r, "error", "rx_output: 1 to 4 ids, space-separated"); }
         else if (clean_list(v, ',', 0, 8)) bae_sender_group(v);
         else xpc_dictionary_set_string(r, "error", "group: up to 8 receivers, comma-separated");
+    } else if (!strcmp(t, "cycle") || !strcmp(t, "rx_buffer") || !strcmp(t, "dsd")) {   /* ETA's settings, as its socket takes them */
+        const char *v = xpc_dictionary_get_string(msg, "value"), *err = !is_admin(p) ? "needs an administrator" : sender_setting(t, v ? v : "");
+        if (err) xpc_dictionary_set_string(r, "error", err);
     } else if (!strcmp(t, "sender_mode")) {   /* normal, priority or standby; kept */
         const char *v = xpc_dictionary_get_string(msg, "value");
         int m = !v ? -1 : !strcmp(v, "normal") ? 0 : !strcmp(v, "priority") ? 1 : !strcmp(v, "standby") ? 2 : -1;
@@ -399,6 +422,7 @@ int main(void)
     bae_src_set_target(st.out_hz);
     bae_src_set_filter(st.filter);
     bae_src_set_modulator(st.modulator);
+    bae_src_set_processing(st.proc);
 
     mq = dispatch_queue_create("com.etaaudio.baed", DISPATCH_QUEUE_SERIAL);
     dispatch_sync(mq, ^{ rebuild_if_needed(); });
