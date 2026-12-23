@@ -79,7 +79,7 @@ static void *run(void *arg)
     while (!atomic_load(&stopping)) {
         char a0[] = "eta-send", a1[] = "--iface", a3[] = "--udp", a4[] = "--driver", a5[] = "--device-id-file";
         char *argv[] = { a0, a1, iface, a3, a4, a5, idfile, NULL };
-        if (atomic_load(&mode_now)) atomic_store(&mode_asked, atomic_load(&mode_now) + 1);
+        atomic_store(&mode_asked, atomic_load(&mode_now) + 1);
         int code = eta_send_main(7, argv);
         if (atomic_load(&stopping)) break;
         pthread_mutex_lock(&mu);

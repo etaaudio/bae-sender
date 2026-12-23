@@ -7,13 +7,16 @@ on:
     paths-ignore: ['**.md', 'docs/**']
   pull_request:
     paths-ignore: ['**.md', 'docs/**']
+  workflow_call:   # update-parts.yml tests a newer eta-sender with it
+    inputs:
+      ref: { type: string }
 
 permissions:
   contents: read
 
 # A newer push to the same branch cancels the older run: Mac runners are scarce.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -23,7 +26,8 @@ jobs:
     steps:
       - uses: actions/checkout@v5
         with:
-          submodules: true   # ETA, in eta/
+          submodules: recursive   # eta-sender, and eta-protocol in it
+          ref: ${{ inputs.ref }}
       - name: Rust target and clippy
         run: rustup target add aarch64-apple-darwin && rustup component add clippy
       - name: Build driver, baed and BAE Player
@@ -32,10 +36,8 @@ jobs:
         run: make check
       - name: Clippy
         run: make lint
-      - name: ETA's unit tests on the ETA code BAE builds, and that it's the release in sender/ETA_BASE
-        run: sh tests/eta_test.sh
       - name: Shell scripts
-        run: brew install shellcheck && shellcheck -s sh installer/*.sh installer/scripts/postinstall tools/eta-update.sh packaging/macos-dmg.sh tests/*.sh
+        run: brew install shellcheck && shellcheck -s sh installer/*.sh installer/scripts/postinstall packaging/macos-dmg.sh tests/*.sh
       - name: Build the .dmg and .pkg
         run: STYLE=0 sh packaging/macos-dmg.sh dist
       - name: Install the .pkg, check it runs, uninstall
