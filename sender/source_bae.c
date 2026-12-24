@@ -400,14 +400,15 @@ void drv_read(eta_format w, uint8_t *out, uint32_t frames, uint32_t owed)
     uint32_t p = kind == PCM ? (wire > r ? wire : r) : family(b) * 8;
     int fk = atomic_load(&filter_kind), mk = atomic_load(&mod_kind);
     uint32_t pf = atomic_load(&proc_factor);
-    if (r != cur_in || p != cur_p || kind != cur_kind || b != cur_bits || fk != cur_filter || mk != cur_mod || pf != cur_factor) {
-        bool same_bits = kind == cur_kind && b == cur_bits && mk == cur_mod, fresh = kind != cur_kind || p != cur_p || b != cur_bits;
+    static uint32_t cur_wire;   /* the stream itself: p can change within it, when the source's rate goes past it */
+    if (r != cur_in || p != cur_p || wire != cur_wire || kind != cur_kind || b != cur_bits || fk != cur_filter || mk != cur_mod || pf != cur_factor) {
+        bool same_bits = kind == cur_kind && b == cur_bits && mk == cur_mod, fresh = kind != cur_kind || wire != cur_wire || b != cur_bits;
         uint32_t fin = kind == PCM ? p : p * 8;   /* the rate finish() works at */
         if (fresh) out_cut = (cut){ 0 };          /* another stream: up from silence */
         cut_here(&out_cut, fin);
         in_cut = (cut){ 0 };
         was_silent = true;
-        cur_in = r; cur_p = p; cur_kind = kind; cur_bits = b; cur_filter = fk; cur_mod = mk; cur_factor = pf;
+        cur_wire = wire; cur_in = r; cur_p = p; cur_kind = kind; cur_bits = b; cur_filter = fk; cur_mod = mk; cur_factor = pf;
         staged = 0; nbits = 0; down_staged = 0;
         if (fresh) marker = 0;   /* else the DAC would lose the DoP stream */
         /* the processing rate: pf times the source, never below the stage rate, at most 1.536 MHz (the DSP's limit) */

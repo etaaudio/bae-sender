@@ -80,6 +80,8 @@ up to 192 kHz, 8x at 384, 2x at 768, none above. If sound still can't be worked 
 every one of them; now it's -104 or lower. Changing between them, a late source or another source rate leaves less than
 -28 dBFS below 5 Hz and no jump: every cut is a 4 ms fade, a stream fades out before its format changes, and while
 the effects are built for a new rate it's silent (before, the plain sound played, at full level whatever the gain).
+0.3.3 still cut to silence at once, a step of 0.30 in the test's signal, when the source's rate rose past the rate being sent
+(44.1 to 48 kHz); fixed in 0.3.4.
 
 **The amp:** one amp rebooted to protect itself with Asymmetric and the upsamplers on, when some of the oversampling
 settings were chosen. The jump above is the likely cause, with the DC. Neither was measured on the amp.
