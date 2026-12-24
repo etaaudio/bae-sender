@@ -9,12 +9,12 @@
 //   4. every change glides: a new Harmonics curve fades in over the old one, B-Mode's modes and
 //      level and the crossfeed's amounts move over milliseconds. src/safety.rs checks 3 and 4;
 //   5. less aliasing: curves are averaged between samples (Table::between), and the clip guard's second
-//      clip at the base rate is gone (Limiter does its work). src/alias.rs checks it.
+//      clip at the base rate is gone (Limiter does its work). src/alias.rs checks it;
+//   6. BAE for Chrome 5.3's chain: the saturators are a stage of their own in three bands, the stages run in any
+//      order, the clip guard can be a gain limit instead. Custom harmonics are gone.
 //
 // dsp.rs: the extension's Tone chain (page.js buildChain/tune), sample by sample, no host types.
-// Fixed order: B-Mode -> Harmonics -> Crossfeed -> Gain -> Clip guard (the extension's default).
-// ponytail: stage order is fixed; add a reorder param if anyone asks.
-// Harmonics and the clip guard's soft clip run oversampled, 1x to 16x, through cascaded
+// Harmonics, the Saturator and the clip guard's soft clip run oversampled, 1x to 16x, through cascaded
 // polyphase IIR half-band filters (near-zero latency, so nothing is reported to the host).
 
 use std::f64::consts::PI;
@@ -33,7 +33,23 @@ const MAX_OS: usize = 4; // log2: 16x
 pub enum Sat { Soft, Hard, Asym, Gentle }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-pub enum Harm { Off, Tube(usize), Custom, Sat(Sat) } // Tube: index into curves.bin (300B, 845, 6SN7, 12AU7, tape, vinyl)
+pub enum Shape { Off, Tube(usize), Sat(Sat) } // Tube: index into curves.bin (300B, 845, 6SN7, 12AU7, tape, vinyl)
+
+// One of the Saturator's bands.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Band { pub shape: Shape, pub drive_db: f32, pub mix: f32 }
+
+// What goes through the Saturator's bands: left and right, or only the mid (L+R) or side (L-R), the other passing clean.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Through { Stereo, Mid, Side }
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Guard { Off, Limiter, Cap } // Cap: no limiter, but gain and B-Mode stay where nothing can clip
+
+// The stages, in page.js's order. Conv does nothing yet; it keeps its place, so an order survives a round trip.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Stage { Beef, Tube, Sat, Feed, Conv, Pad, Guard }
+pub const STAGES: [Stage; 7] = [Stage::Beef, Stage::Tube, Stage::Sat, Stage::Feed, Stage::Conv, Stage::Pad, Stage::Guard];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Feed { Off, Light, Medium, Strong, Custom, Mono, Resistor }
@@ -49,19 +65,21 @@ pub struct Settings {
     pub bell_hz: f32, // 10..40000, held below 0.45 of the rate
     pub bell_db: f32, // -10..10
     pub bell_q: f32,  // 0.1..20
-    pub harm: Harm,
-    pub drive_db: f32, // tubes 0..5, saturators 0..24
-    pub mix: f32,      // 0..1
-    pub hp_hz: f32,    // saturators only
-    pub levels: [f32; 5],
-    pub phases: [f32; 5],
+    pub harm: Option<usize>, // the tube, as Shape::Tube
+    pub drive_db: f32,       // 0..12
+    pub mix: f32,            // 0..1
+    pub sat: bool,
+    pub bands: [Band; 3], // bass, mid, treble
+    pub xo: [f32; 2],     // the crossovers between them, Hz
+    pub through: Through,
     pub feed: Feed,
     pub feed_db: f32,
     pub feed_hz: f32,
     pub feed_us: f32,
     pub feed_res: f32,
     pub feed_src: f32,
-    pub guard: bool,
+    pub guard: Guard,
+    pub order: [Stage; 7],
     pub os: usize, // log2 of the oversampling factor, 0..=4
 }
 
@@ -70,10 +88,11 @@ impl Default for Settings {
         Settings {
             gain_db: 0.0, bmode: false, bmode_hz: 20.0, bmode_db: 12.0,
             bell: false, bell_hz: 1000.0, bell_db: -6.0, bell_q: 2.0,
-            harm: Harm::Off, drive_db: 0.0, mix: 1.0, hp_hz: 150.0,
-            levels: [-40.0, -58.0, -73.0, -86.0, -98.0], phases: [1.0; 5],
+            harm: None, drive_db: 0.0, mix: 1.0,
+            sat: false, bands: [Band { shape: Shape::Sat(Sat::Asym), drive_db: 6.0, mix: 1.0 }, Band { shape: Shape::Sat(Sat::Soft), drive_db: 3.0, mix: 1.0 },
+                Band { shape: Shape::Off, drive_db: 0.0, mix: 1.0 }], xo: [250.0, 2500.0], through: Through::Stereo,
             feed: Feed::Off, feed_db: 6.0, feed_hz: 700.0, feed_us: 280.0, feed_res: 6.0, feed_src: 0.0,
-            guard: true, os: 2,
+            guard: Guard::Limiter, order: STAGES, os: 2,
         }
     }
 }
@@ -83,54 +102,6 @@ impl Default for Settings {
 fn tube_point(tube: usize, i: usize) -> f32 {
     let at = (tube * N + i) * 4;
     f32::from_le_bytes(CURVES[at..at + 4].try_into().unwrap())
-}
-
-// harmonics.js harmonicsCurve, line for line (f64), into `y`.
-fn harmonics_curve(levels: &[f32; 5], phases: &[f32; 5], y: &mut [f32]) {
-    const SIGNS: [f64; 5] = [-1.0, -1.0, 1.0, 1.0, -1.0];
-    const SOFT: f64 = 0.12;
-    let span = SPAN as f64;
-    let x = |i: usize| span * (2.0 * i as f64 / (N - 1) as f64 - 1.0);
-    let amp: [f64; 5] = std::array::from_fn(|k| SIGNS[k] * phases[k] as f64 * 10f64.powf(levels[k] as f64 / 20.0));
-    let terms = |v: f64| {
-        let (mut t0, mut t1, mut sum) = (1.0, v, 0.0);
-        for a in amp {
-            let t2 = 2.0 * v * t1 - t0;
-            sum += a * t2;
-            t0 = t1;
-            t1 = t2;
-        }
-        sum
-    };
-    let i0 = (0..N).find(|&i| x(i).abs() <= 1.0).unwrap();
-    let i1 = (0..N).rev().find(|&i| x(i).abs() <= 1.0).unwrap();
-    let rises = |s: f64| (i0 + 1..=i1).all(|i| x(i) + s * terms(x(i)) > x(i - 1) + s * terms(x(i - 1)));
-    let mut scale = 1.0;
-    if !rises(1.0) {
-        let (mut lo, mut hi) = (0.0, 1.0);
-        for _ in 0..30 {
-            scale = (lo + hi) / 2.0;
-            if rises(scale) { lo = scale } else { hi = scale }
-        }
-        scale = lo;
-    }
-    let f = |i: usize| x(i) + scale * terms(x(i));
-    let mid = (N - 1) / 2;
-    let zero = f(mid);
-    let slope = (f(mid + 1) - f(mid - 1)) / (x(mid + 1) - x(mid - 1));
-    let g = |i: usize| (f(i) - zero) / slope;
-    let s1 = (g(i1) - g(i1 - 8)) / (x(i1) - x(i1 - 8));
-    let s0 = (g(i0 + 8) - g(i0)) / (x(i0 + 8) - x(i0));
-    for (i, out) in y.iter_mut().enumerate() {
-        let xi = x(i);
-        *out = if xi > 1.0 {
-            g(i1) + SOFT * ((xi - 1.0) * s1 / SOFT).tanh()
-        } else if xi < -1.0 {
-            g(i0) - SOFT * ((-1.0 - xi) * s0 / SOFT).tanh()
-        } else {
-            g(i)
-        } as f32;
-    }
 }
 
 // harmonics.js saturatorCurve: drive built in, over its own peak.
@@ -170,6 +141,28 @@ fn saturator_makeup(sat: Sat, drive_db: f32, mix: f32) -> f64 {
         power += p * y * y;
     }
     sigma / (power / w - (mean / w).powi(2)).sqrt()
+}
+
+// harmonics.js bandCurve: a band's shape over -SPAN..SPAN, its drive and mix in it, so there is no dry path to comb against.
+pub fn band_curve(band: &Band, y: &mut [f32]) {
+    let x = |i: usize| SPAN * (2.0 * i as f32 / (N - 1) as f32 - 1.0);
+    let mut g = 1.0;
+    match band.shape {
+        Shape::Off => { y.iter_mut().enumerate().for_each(|(i, v)| *v = x(i)); return }
+        Shape::Sat(sat) => {
+            saturator_curve(sat, band.drive_db, y);
+            g = saturator_makeup(sat, band.drive_db, band.mix) as f32;
+        }
+        Shape::Tube(t) => { // gain k into the curve, held past its ends, 1/k after
+            let k = 10f32.powf(band.drive_db / 20.0);
+            for (i, v) in y.iter_mut().enumerate() {
+                let at = ((k * x(i) / SPAN + 1.0) / 2.0 * (N - 1) as f32).clamp(0.0, (N - 1) as f32);
+                let j = (at as usize).min(N - 2);
+                *v = (tube_point(t, j) + (tube_point(t, j + 1) - tube_point(t, j)) * (at - j as f32)) / k;
+            }
+        }
+    }
+    y.iter_mut().enumerate().for_each(|(i, v)| *v = g * (band.mix * *v + (1.0 - band.mix) * x(i)));
 }
 
 // page.js SOFT_CLIP: straight to -1.5 dB, then bends towards the ceiling; input -4..4.
@@ -424,26 +417,28 @@ impl Bq64 {
     }
 }
 
-// Audio EQ cookbook high-pass, Q 1/sqrt(2) (page.js: Q -3.0103 dB).
-fn highpass_coefs(fs: f64, hz: f64) -> ([f64; 3], [f64; 3]) {
+// Audio EQ cookbook low-pass or high-pass, Q 1/sqrt(2) (page.js: Q -3.0103 dB).
+fn pass_coefs(fs: f64, hz: f64, high: bool) -> ([f64; 3], [f64; 3]) {
     let w = 2.0 * PI * hz / fs;
     let alpha = w.sin() / (2.0 * std::f64::consts::FRAC_1_SQRT_2);
     let c = w.cos();
-    ([(1.0 + c) / 2.0, -(1.0 + c), (1.0 + c) / 2.0], [1.0 + alpha, -2.0 * c, 1.0 - alpha])
+    let b = if high { (1.0 + c) / 2.0 } else { (1.0 - c) / 2.0 };
+    ([b, if high { -2.0 * b } else { 2.0 * b }, b], [1.0 + alpha, -2.0 * c, 1.0 - alpha])
 }
 
 // A curve that bends one side of the wave more than the other makes DC, and the difference between two
-// notes, which can lie below hearing: both can make an amp protect itself. A 4th-order high-pass at 20 Hz.
-// After Harmonics it takes the whole stage: only what the stage added, and the filter's turn of phase at 50 Hz would
+// notes, which can lie below hearing: both can make an amp protect itself. A 6th-order high-pass at 20 Hz
+// (Chrome's is 4th: there is no +20 dB of gain after it).
+// After Harmonics and the Saturator it takes the whole stage: only what the stage added, and the filter's turn of phase at 50 Hz would
 // change how loud driven bass is. The clip guard adds little, so there it's only that, and no peak moves.
 #[derive(Clone, Copy)]
-struct NoRumble([[Bq64; 2]; 2]);
+struct NoRumble([[Bq64; 3]; 2]);
 
 impl NoRumble {
     fn new(fs: f32) -> Self {
         let w = 2.0 * PI * RUMBLE_HZ / fs as f64;
         let c = w.cos();
-        let f = [0.541196100146197, 1.306562964876377].map(|q| { // Butterworth's two pairs
+        let f = [0.517638090205041, std::f64::consts::FRAC_1_SQRT_2, 1.931851652578137].map(|q| { // Butterworth's three pairs
             let alpha = w.sin() / (2.0 * q);
             let mut f = Bq64::default();
             f.set([(1.0 + c) / 2.0, -(1.0 + c), (1.0 + c) / 2.0], [1.0 + alpha, -2.0 * c, 1.0 - alpha]);
@@ -454,8 +449,7 @@ impl NoRumble {
     fn reset(&mut self) { self.0.iter_mut().flatten().for_each(Bq64::reset) }
     #[inline]
     fn run(&mut self, ch: usize, x: f64) -> f32 {
-        let [a, b] = &mut self.0[ch];
-        b.run64(a.run64(x)) as f32
+        self.0[ch].iter_mut().fold(x, |x, f| f.run64(x)) as f32
     }
 }
 
@@ -496,8 +490,38 @@ impl Fade {
     }
 }
 
-// A Harmonics curve as shape() runs it.
-struct Curve { table: Table, drive_in: f32, makeup: f32, sat: bool }
+// A curve in use: the sound times drive_in goes in, what comes out is times makeup. A straight one isn't run.
+struct Curve { table: Table, drive_in: f32, makeup: f32, line: bool }
+
+// Harmonics' curve or a Saturator band's, and the one before it while a new one fades in over it.
+struct Shaper { now: Curve, old: Curve, swap: Fade, key: Option<Band>, was: St } // was: the sound a sample ago
+
+impl Shaper {
+    fn new(fade: Fade) -> Self {
+        let c = || Curve { table: Table::new(), drive_in: 1.0 / SPAN, makeup: 1.0, line: true };
+        Shaper { now: c(), old: c(), swap: Fade { on: true, w: 1.0, ..fade }, key: None, was: [0.0; 2] }
+    }
+    fn fading(&self) -> bool { self.swap.w < 1.0 }
+    // Heads for `band`: at once if the stage is silent. `whole`: a tube reads its table directly, drive ahead of it.
+    fn aim(&mut self, band: Band, whole: bool, heard: bool) {
+        if self.key == Some(band) { return }
+        std::mem::swap(&mut self.now, &mut self.old);
+        let k = if whole { 10f32.powf(band.drive_db / 20.0) } else { 1.0 };
+        self.now.drive_in = k / SPAN;
+        self.now.makeup = 1.0 / k;
+        self.now.line = band.shape == Shape::Off;
+        band_curve(&Band { drive_db: if whole { 0.0 } else { band.drive_db }, ..band }, &mut self.now.table.y);
+        self.now.table.integrate();
+        self.key = Some(band);
+        self.swap.w = if heard { 0.0 } else { 1.0 };
+    }
+    #[inline]
+    fn run(&mut self, x: St, n: f32) -> St {
+        let was = std::mem::replace(&mut self.was, x);
+        let f = |c: &Curve, ch: usize| if c.line { x[ch] } else { c.table.between(was[ch] * c.drive_in, x[ch] * c.drive_in, SPAN) * c.makeup };
+        [0, 1].map(|ch| if n >= 1.0 { f(&self.now, ch) } else { let o = f(&self.old, ch); o + n * (f(&self.now, ch) - o) })
+    }
+}
 
 const RING: usize = 1024; // crossfeed delay line; 700 us fits up to ~1.4 MHz
 
@@ -508,8 +532,8 @@ pub struct Dsp {
     last: Option<Settings>,
     want: Option<Settings>, // the newest settings, while a change of curve is still fading in
     glide: f32,
-    curve_key: Option<(Harm, u32, u32, [u32; 5], [u32; 5])>,
     os: usize,
+    order: [Stage; 7],
     // B-Mode
     bmode: Fade,
     pre: f32,
@@ -519,13 +543,16 @@ pub struct Dsp {
     use_bell: Fade,
     // Harmonics
     harm: Fade,
-    now: Curve,
-    old: Curve,
-    was: [St; 2], // per channel: the sound, and its part above the high-pass, a sample ago
-    swap: Fade, // from old to now
+    tube: Shaper,
     added: NoRumble,
     hos: Oversampler,
-    hp: [Bq64; 2],
+    // Saturator
+    sat: Fade,
+    bands: [Shaper; 3],
+    xo: [[Bq64; 2]; 2], // the low-pass and the high-pass, each per channel
+    through: Through,
+    sat_added: NoRumble,
+    sos: Oversampler,
     // Crossfeed
     feed: Fade,
     direct: f32,
@@ -570,11 +597,10 @@ impl Dsp {
         soft_clip_curve(&mut clip.y);
         clip.integrate();
         let mut d = Dsp {
-            fs, last: None, want: None, glide: 1.0 - (-1.0 / (0.01 * fs)).exp(), curve_key: None, os: 2,
+            fs, last: None, want: None, glide: 1.0 - (-1.0 / (0.01 * fs)).exp(), os: 2, order: STAGES,
             bmode: fade, pre: 1.0, pre_to: 1.0, shelf: [Bq64::default(); 2], bell: [Bq64::default(); 2], use_bell: fade,
-            harm: fade, now: Curve { table: Table::new(), drive_in: 1.0, makeup: 1.0, sat: false },
-            old: Curve { table: Table::new(), drive_in: 1.0, makeup: 1.0, sat: false }, was: [[0.0; 2]; 2], swap: fade, added: NoRumble::new(fs),
-            hos: Oversampler::new(fs), hp: [Bq64::default(); 2],
+            harm: fade, tube: Shaper::new(fade), added: NoRumble::new(fs), hos: Oversampler::new(fs),
+            sat: fade, bands: [0; 3].map(|_| Shaper::new(fade)), xo: [[Bq64::default(); 2]; 2], through: Through::Stereo, sat_added: NoRumble::new(fs), sos: Oversampler::new(fs),
             feed: fade, direct: 1.0, cross: 0.0, lp_a: 0.0, feed_to: [1.0, 0.0, 0.0, 0.0], lp: [0.0; 2],
             ring: [vec![0.0; RING], vec![0.0; RING]], wpos: 0, delay: 0.0,
             gain: 1.0, gain_to: 1.0,
@@ -591,7 +617,13 @@ impl Dsp {
     // eta-bae change 2: the clip guard's current gain reduction in dB (0 when it isn't acting).
     pub fn guard_db(&self) -> f32 { self.env }
 
+    // What only a new Dsp can change without a jump: s with the oversampling, order and mid/side this one runs.
+    pub fn as_built(&self, s: Settings) -> Settings { Settings { os: self.os, order: self.order, through: self.through, ..s } }
+
     pub fn os(&self) -> usize { self.os }
+
+    // A change of curve that can be heard is still fading in.
+    fn fading(&self) -> bool { self.harm.w > 0.0 && self.tube.fading() || self.sat.w > 0.0 && self.bands.iter().any(Shaper::fading) }
 
     pub fn reset(&mut self) {
         let last = self.want.take().or(self.last.take());
@@ -602,7 +634,7 @@ impl Dsp {
 
     // Jump every fade and the gain to where it is heading (start of playback: nothing to click).
     fn snap(&mut self) {
-        for f in [&mut self.bmode, &mut self.use_bell, &mut self.harm, &mut self.swap, &mut self.feed, &mut self.guard] { f.w = if f.on { 1.0 } else { 0.0 } }
+        for f in [&mut self.bmode, &mut self.use_bell, &mut self.harm, &mut self.sat, &mut self.feed, &mut self.guard] { f.w = if f.on { 1.0 } else { 0.0 } }
         self.gain = self.gain_to;
         self.pre = self.pre_to;
         [self.direct, self.cross, self.lp_a, self.delay] = self.feed_to;
@@ -610,7 +642,7 @@ impl Dsp {
 
     // Cheap unless something changed; a new Harmonics curve costs well under a millisecond.
     pub fn set(&mut self, s: &Settings) {
-        if self.swap.w < 1.0 && self.last.is_some() && self.harm.w > 0.0 { self.want = Some(*s); return } // process() takes it when the last one is in
+        if self.last.is_some() && self.fading() { self.want = Some(*s); return } // process() takes it when the last one is in
         self.want = None;
         if self.last == Some(*s) { return }
         let fs = self.fs as f64;
@@ -618,9 +650,13 @@ impl Dsp {
         if s.os != self.os {
             self.os = s.os.min(MAX_OS);
             self.hos.reset();
+            self.sos.reset();
             self.gos.reset();
             self.lag = self.gos.delay(self.os); // only ever before it plays: bae_dsp_set keeps os
         }
+
+        self.order = s.order;
+        self.through = s.through;
 
         // B-Mode, shelf or notch (0 dB is the same as off). A lift lowers the level first by as much,
         // so it can't clip: the shelf still rises BEEF_OVER_DB past it, the notch's peak doesn't.
@@ -638,47 +674,32 @@ impl Dsp {
                 self.shelf.iter_mut().for_each(|f| f.glide(b, a, soon));
             }
         }
-        self.pre_to = if lifts { 10f32.powf(-bdb / 20.0) } else { 1.0 };
+        let past = if lifts && !s.bell { BEEF_OVER_DB } else { 0.0 };
+        self.pre_to = if lifts { 10f32.powf(-(bdb + if s.guard == Guard::Cap { past } else { 0.0 }) / 20.0) } else { 1.0 };
 
         // Harmonics
-        let was = self.harm.on;
-        self.harm.on = s.harm != Harm::Off;
+        let was = std::mem::replace(&mut self.harm.on, s.harm.is_some());
         if self.harm.on && self.harm.w == 0.0 && !was {
             self.hos.reset();
-            self.hp.iter_mut().for_each(Bq64::reset);
             self.added.reset();
-            self.was = [[0.0; 2]; 2];
+            self.tube.was = [0.0; 2];
         }
-        let sat = matches!(s.harm, Harm::Sat(_));
-        if sat {
-            let (b, a) = highpass_coefs(fs * (1 << self.os) as f64, s.hp_hz as f64);
-            self.hp.iter_mut().for_each(|f| f.glide(b, a, soon << self.os));
-        }
-        let key = (s.harm, s.drive_db.to_bits(), s.mix.to_bits(),
-            if s.harm == Harm::Custom { s.levels.map(f32::to_bits) } else { [0; 5] },
-            if s.harm == Harm::Custom { s.phases.map(f32::to_bits) } else { [0; 5] });
-        if self.harm.on && self.curve_key != Some(key) {
-            std::mem::swap(&mut self.now, &mut self.old);
-            let drive = if sat { 1.0 } else { 10f32.powf(s.drive_db.min(5.0) / 20.0) };
-            self.now.sat = sat;
-            self.now.drive_in = drive / SPAN;
-            self.now.makeup = 1.0 / drive;
-            let table = &mut self.now.table.y;
-            match s.harm {
-                Harm::Tube(t) => (0..N).for_each(|i| table[i] = tube_point(t, i)),
-                Harm::Custom => harmonics_curve(&s.levels, &s.phases, table),
-                Harm::Sat(sat) => saturator_curve(sat, s.drive_db, table),
-                Harm::Off => {}
+        if let Some(t) = s.harm { self.tube.aim(Band { shape: Shape::Tube(t), drive_db: s.drive_db, mix: s.mix }, true, self.harm.w > 0.0) }
+
+        // Saturator
+        let was = std::mem::replace(&mut self.sat.on, s.sat);
+        if s.sat {
+            if self.sat.w == 0.0 && !was {
+                self.sos.reset();
+                self.sat_added.reset();
+                self.xo.iter_mut().flatten().for_each(Bq64::reset);
+                self.bands.iter_mut().for_each(|b| b.was = [0.0; 2]);
             }
-            // Mix blends with a straight line inside the curve, so there is no dry path to comb against.
-            let g = if let Harm::Sat(sat) = s.harm { saturator_makeup(sat, s.drive_db, s.mix) as f32 } else { 1.0 };
-            for (i, v) in table.iter_mut().enumerate() {
-                *v = g * (s.mix * *v + (1.0 - s.mix) * SPAN * (2.0 * i as f32 / (N - 1) as f32 - 1.0));
+            for (k, f) in self.xo.iter_mut().enumerate() {
+                let (b, a) = pass_coefs(fs * (1 << self.os) as f64, s.xo[k] as f64, k == 1);
+                f.iter_mut().for_each(|f| f.glide(b, a, soon << self.os));
             }
-            self.now.table.integrate();
-            self.curve_key = Some(key);
-            self.swap.on = true;
-            self.swap.w = if self.harm.w > 0.0 { 0.0 } else { 1.0 };
+            for (now, band) in self.bands.iter_mut().zip(s.bands) { now.aim(band, false, self.sat.w > 0.0) }
         }
 
         // Crossfeed
@@ -703,16 +724,12 @@ impl Dsp {
         }
 
         // Gain
-        self.gain_to = 10f32.powf(s.gain_db / 20.0);
+        let gain_db = if s.guard == Guard::Cap { s.gain_db.min(0.0) } else { s.gain_db };
+        self.gain_to = 10f32.powf(gain_db / 20.0);
 
         // Clip guard: on only while something can push peaks past full scale (page.js overshootDb).
-        let tube_over = match s.harm {
-            Harm::Off => 0.0,
-            Harm::Sat(_) => 6.5, // the high-pass is always on here
-            _ => 0.5,
-        };
-        let over = s.gain_db.max(0.0) + if lifts && !s.bell { BEEF_OVER_DB } else { 0.0 } + tube_over;
-        self.guard.on = s.guard && over > 0.0;
+        let over = s.gain_db.max(0.0) + past + if self.harm.on { 0.5 } else { 0.0 } + if s.sat { 6.5 } else { 0.0 };
+        self.guard.on = s.guard == Guard::Limiter && over > 0.0;
         let slope = 1.0 - 1.0 / GUARD_RATIO;
         self.thr = 10f32.powf((GUARD_CEILING_DB - over / GUARD_RATIO) / slope / 20.0);
 
@@ -721,107 +738,117 @@ impl Dsp {
     }
 
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
-        if self.swap.w >= 1.0 || self.harm.w == 0.0 { if let Some(s) = self.want.take() { self.set(&s) } }
+        if !self.fading() { if let Some(s) = self.want.take() { self.set(&s) } }
         let k = self.os;
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let (mut x, mut y) = (*l, *r);
 
-            if !self.bmode.idle() {
-                let (w, n) = (self.bmode.tick(), self.use_bell.tick());
-                self.pre += (self.pre_to - self.pre) * self.glide;
-                let (px, py) = (x * self.pre, y * self.pre);
-                let (sx, sy) = (self.shelf[0].run(px), self.shelf[1].run(py));
-                let (bx, by) = (self.bell[0].run(px), self.bell[1].run(py));
-                x += w * (sx + n * (bx - sx) - x);
-                y += w * (sy + n * (by - sy) - y);
-            }
-
-            if !self.harm.idle() {
-                let (w, n) = (self.harm.tick(), self.swap.tick());
-                let (now, old) = (&self.now, if n < 1.0 { Some((&self.old, n)) } else { None });
-                let ([hl, hr], [wl, wr]) = (&mut self.hp, &mut self.was);
-                let [a, b] = self.hos.run([x, y], k, |[u, v]| [shape(now, old, hl, wl, u), shape(now, old, hr, wr, v)]);
-                let (a, b) = (self.added.run(0, a as f64), self.added.run(1, b as f64));
-                x += w * (a - x);
-                y += w * (b - y);
-            }
-
-            if !self.feed.idle() {
-                let w = self.feed.tick();
-                let k = self.glide;
-                for (v, to) in [&mut self.direct, &mut self.cross, &mut self.lp_a, &mut self.delay].into_iter().zip(self.feed_to) { *v += (to - *v) * k }
-                let a = self.lp_a; // 0 for Mono and Resistor: passes as it is
-                self.lp[0] = (1.0 - a) * x + a * self.lp[0];
-                self.lp[1] = (1.0 - a) * y + a * self.lp[1];
-                let (fx, fy) = (self.lp[0], self.lp[1]);
-                self.wpos = (self.wpos + 1) % RING;
-                self.ring[0][self.wpos] = fx;
-                self.ring[1][self.wpos] = fy;
-                let p = self.wpos as f32 + RING as f32 - self.delay;
-                let (i, t) = (p as usize, p.fract());
-                let read = |ring: &[f32]| {
-                    let (a, b) = (ring[i % RING], ring[(i + 1) % RING]);
-                    a + t * (b - a)
-                };
-                let (cx, cy) = (read(&self.ring[0]), read(&self.ring[1]));
-                let (ox, oy) = (self.direct * x + self.cross * cy, self.direct * y + self.cross * cx);
-                x += w * (ox - x);
-                y += w * (oy - y);
-            }
-
-            self.gain += (self.gain_to - self.gain) * self.glide;
-            x *= self.gain;
-            y *= self.gain;
-
-            if !self.guard.idle() {
-                let w = self.guard.tick();
-                // The peak of the last 2.5 to 5 ms: single samples of a high tone rise and fall in a beat of their own, and a
-                // gain that follows it puts that beat into the sound.
-                if self.held_for == 0 { self.held = [0.0, self.held[0]]; self.held_for = self.hold }
-                self.held_for -= 1;
-                self.held[0] = self.held[0].max(x.abs()).max(y.abs());
-                let peak = self.held[0].max(self.held[1]);
-                let target = if peak > self.thr { 20.0 * (peak / self.thr).log10() * (1.0 - 1.0 / GUARD_RATIO) } else { 0.0 };
-                self.env += (target - self.env) * if target > self.env { self.att } else { self.rel };
-                let g = if self.env > 1e-6 { 10f32.powf(-self.env / 20.0) } else { 1.0 };
-                let (clip, was) = (&self.clip, &mut self.clip_was);
-                let [a, b] = self.gos.run([x * g, y * g], k, |[u, v]| {
-                    let out = [clip.between(was[0] * 0.25, u * 0.25, 4.0), clip.between(was[1] * 0.25, v * 0.25, 4.0)];
-                    *was = [u, v];
-                    out
-                }); // the down-filter rings past the clip, up to +2 dB: Limiter takes that
-                // Against the slowly moving gain, so the gain's own wobble counts as made here too.
-                self.slow_g += (g - self.slow_g) * self.slow_k;
-                self.wait_at = (self.wait_at + 1) % 64;
-                self.waits[self.wait_at] = [(x * self.slow_g) as f64, (y * self.slow_g) as f64];
-                let (i, t) = (self.lag as usize, self.lag.fract());
-                let (near, far) = (self.waits[(self.wait_at + 64 - i) % 64], self.waits[(self.wait_at + 63 - i) % 64]);
-                let mut low = |ch: usize, a: f32| {
-                    let d = a as f64 - (near[ch] + t * (far[ch] - near[ch]));
-                    self.deep[ch] += (d - self.deep[ch]) * self.deep_k;
-                    (a as f64 - (self.deep[ch] - self.guarded.run(ch, self.deep[ch]) as f64)) as f32
-                };
-                let (a, b) = (low(0, a), low(1, b));
-                x += w * (a - x);
-                y += w * (b - y);
-            }
+            for stage in self.order { match stage {
+                Stage::Beef => if !self.bmode.idle() {
+                    let (w, n) = (self.bmode.tick(), self.use_bell.tick());
+                    self.pre += (self.pre_to - self.pre) * self.glide;
+                    let (px, py) = (x * self.pre, y * self.pre);
+                    let (sx, sy) = (self.shelf[0].run(px), self.shelf[1].run(py));
+                    let (bx, by) = (self.bell[0].run(px), self.bell[1].run(py));
+                    x += w * (sx + n * (bx - sx) - x);
+                    y += w * (sy + n * (by - sy) - y);
+                }
+                Stage::Tube => if !self.harm.idle() {
+                    let (w, n) = (self.harm.tick(), self.tube.swap.tick());
+                    let tube = &mut self.tube;
+                    let [a, b] = self.hos.run([x, y], k, |v| tube.run(v, n));
+                    let (a, b) = (self.added.run(0, a as f64), self.added.run(1, b as f64));
+                    x += w * (a - x);
+                    y += w * (b - y);
+                }
+                // page.js buildBands. The mid is what the crossovers leave over, so unshaped the bands add back to exactly the
+                // input. In mid or side only one signal goes through; the other comes along clean, just as late.
+                Stage::Sat => if !self.sat.idle() {
+                    let w = self.sat.tick();
+                    let n = [0, 1, 2].map(|i| self.bands[i].swap.tick());
+                    let ([lp, hp], [bass, mid, treble]) = (&mut self.xo, &mut self.bands);
+                    let mut split = |v: St| {
+                        let lo = [lp[0].run(v[0]), lp[1].run(v[1])];
+                        let hi = [hp[0].run(v[0]), hp[1].run(v[1])];
+                        let (a, c) = (bass.run(lo, n[0]), treble.run(hi, n[2]));
+                        let b = mid.run([v[0] - lo[0] - hi[0], v[1] - lo[1] - hi[1]], n[1]);
+                        [a[0] + b[0] + c[0], a[1] + b[1] + c[1]]
+                    };
+                    let (m, s) = (0.5 * (x + y), 0.5 * (x - y));
+                    let [a, b] = match self.through {
+                        Through::Stereo => self.sos.run([x, y], k, split),
+                        Through::Mid => { let [m, s] = self.sos.run([m, s], k, |[m, s]| [split([m, 0.0])[0], s]); [m + s, m - s] }
+                        Through::Side => { let [s, m] = self.sos.run([s, m], k, |[s, m]| [split([s, 0.0])[0], m]); [m + s, m - s] }
+                    };
+                    let (a, b) = (self.sat_added.run(0, a as f64), self.sat_added.run(1, b as f64));
+                    x += w * (a - x);
+                    y += w * (b - y);
+                }
+                Stage::Feed => if !self.feed.idle() {
+                    let w = self.feed.tick();
+                    let k = self.glide;
+                    for (v, to) in [&mut self.direct, &mut self.cross, &mut self.lp_a, &mut self.delay].into_iter().zip(self.feed_to) { *v += (to - *v) * k }
+                    let a = self.lp_a; // 0 for Mono and Resistor: passes as it is
+                    self.lp[0] = (1.0 - a) * x + a * self.lp[0];
+                    self.lp[1] = (1.0 - a) * y + a * self.lp[1];
+                    let (fx, fy) = (self.lp[0], self.lp[1]);
+                    self.wpos = (self.wpos + 1) % RING;
+                    self.ring[0][self.wpos] = fx;
+                    self.ring[1][self.wpos] = fy;
+                    let p = self.wpos as f32 + RING as f32 - self.delay;
+                    let (i, t) = (p as usize, p.fract());
+                    let read = |ring: &[f32]| {
+                        let (a, b) = (ring[i % RING], ring[(i + 1) % RING]);
+                        a + t * (b - a)
+                    };
+                    let (cx, cy) = (read(&self.ring[0]), read(&self.ring[1]));
+                    let (ox, oy) = (self.direct * x + self.cross * cy, self.direct * y + self.cross * cx);
+                    x += w * (ox - x);
+                    y += w * (oy - y);
+                }
+                Stage::Conv => {}
+                Stage::Pad => {
+                self.gain += (self.gain_to - self.gain) * self.glide;
+                x *= self.gain;
+                y *= self.gain;
+                }
+                Stage::Guard => if !self.guard.idle() {
+                    let w = self.guard.tick();
+                    // The peak of the last 2.5 to 5 ms: single samples of a high tone rise and fall in a beat of their own, and a
+                    // gain that follows it puts that beat into the sound.
+                    if self.held_for == 0 { self.held = [0.0, self.held[0]]; self.held_for = self.hold }
+                    self.held_for -= 1;
+                    self.held[0] = self.held[0].max(x.abs()).max(y.abs());
+                    let peak = self.held[0].max(self.held[1]);
+                    let target = if peak > self.thr { 20.0 * (peak / self.thr).log10() * (1.0 - 1.0 / GUARD_RATIO) } else { 0.0 };
+                    self.env += (target - self.env) * if target > self.env { self.att } else { self.rel };
+                    let g = if self.env > 1e-6 { 10f32.powf(-self.env / 20.0) } else { 1.0 };
+                    let (clip, was) = (&self.clip, &mut self.clip_was);
+                    let [a, b] = self.gos.run([x * g, y * g], k, |[u, v]| {
+                        let out = [clip.between(was[0] * 0.25, u * 0.25, 4.0), clip.between(was[1] * 0.25, v * 0.25, 4.0)];
+                        *was = [u, v];
+                        out
+                    }); // the down-filter rings past the clip, up to +2 dB: Limiter takes that
+                    // Against the slowly moving gain, so the gain's own wobble counts as made here too.
+                    self.slow_g += (g - self.slow_g) * self.slow_k;
+                    self.wait_at = (self.wait_at + 1) % 64;
+                    self.waits[self.wait_at] = [(x * self.slow_g) as f64, (y * self.slow_g) as f64];
+                    let (i, t) = (self.lag as usize, self.lag.fract());
+                    let (near, far) = (self.waits[(self.wait_at + 64 - i) % 64], self.waits[(self.wait_at + 63 - i) % 64]);
+                    let mut low = |ch: usize, a: f32| {
+                        let d = a as f64 - (near[ch] + t * (far[ch] - near[ch]));
+                        self.deep[ch] += (d - self.deep[ch]) * self.deep_k;
+                        (a as f64 - (self.deep[ch] - self.guarded.run(ch, self.deep[ch]) as f64)) as f32
+                    };
+                    let (a, b) = (low(0, a), low(1, b));
+                    x += w * (a - x);
+                    y += w * (b - y);
+                }
+            } }
 
             (*l, *r) = self.limiter.run(x, y, 1.0 - self.guard.w * (1.0 - self.top));
         }
     }
-}
-
-// Harmonics at the oversampled rate. Saturators: only the band above the high-pass goes through
-// the curve; the rest comes back clean as x - hp(x), at the same rate, so both line up exactly.
-#[inline]
-fn shape(now: &Curve, old: Option<(&Curve, f32)>, hp: &mut Bq64, was: &mut St, x: f32) -> f32 {
-    let h = if now.sat || old.is_some_and(|(c, _)| c.sat) { hp.run(x) } else { 0.0 };
-    let [x0, h0] = *was;
-    let f = |c: &Curve| if c.sat { c.table.between(h0 / SPAN, h / SPAN, SPAN) + (x - h) }
-                        else { c.table.between(x0 * c.drive_in, x * c.drive_in, SPAN) * c.makeup };
-    let y = match old { None => f(now), Some((c, w)) => { let o = f(c); o + w * (f(now) - o) } };
-    *was = [x, h];
-    y
 }
 
 // Self-checks: cargo test --release. Benchmark: cargo test --release bench -- --ignored --nocapture
@@ -868,23 +895,12 @@ mod tests {
     #[test]
     fn curves_match_extension() {
         // Reference values from the extension's harmonics.js (node), at these indices.
-        let refs: [(usize, f64, f64, f64); 8] = [
-            (0, -1.134729676410787, -1.3734948209731592, -1.0010500078836249),
-            (1000, -1.0383842533731105, -1.337133275209977, -1.0001787063849168),
-            (1500, -0.5403637229124016, -0.6890010609603623, -0.9596625895620966),
-            (2048, 0.0, 0.0, 0.0),
-            (2600, 0.5319760291992486, 0.1606620623985506, 0.4870008997489301),
-            (3072, 0.9748399792735665, 0.7465071130295918, 0.49684774817692046),
-            (3500, 1.09451838249359, 0.8665016892811258, 0.4970976073364929),
-            (4096, 1.0948399470535954, 0.866507113027752, 0.4971068138242012),
+        let refs: [(usize, f64); 8] = [
+            (0, -1.0010500078836249), (1000, -1.0001787063849168), (1500, -0.9596625895620966), (2048, 0.0), (2600, 0.4870008997489301), (3072, 0.49684774817692046), (3500, 0.4970976073364929), (4096, 0.4971068138242012),
         ];
-        let (mut a, mut b, mut c) = (vec![0.0; N], vec![0.0; N], vec![0.0; N]);
-        harmonics_curve(&[-40.0, -58.0, -73.0, -86.0, -98.0], &[1.0; 5], &mut a);
-        harmonics_curve(&[-10.0; 5], &[1.0, -1.0, 1.0, 1.0, 1.0], &mut b);
+        let mut c = vec![0.0; N];
         saturator_curve(Sat::Asym, 12.0, &mut c);
-        for (i, ra, rb, rc) in refs {
-            assert!((a[i] as f64 - ra).abs() < 1e-5, "custom default at {i}: {} vs {ra}", a[i]);
-            assert!((b[i] as f64 - rb).abs() < 1e-5, "custom loud at {i}: {} vs {rb}", b[i]);
+        for (i, rc) in refs {
             assert!((c[i] as f64 - rc).abs() < 1e-5, "asym at {i}: {} vs {rc}", c[i]);
         }
         // satMakeup, the same way
@@ -954,7 +970,7 @@ mod tests {
         // +10 dB at 1 kHz: lowered 10 dB first, so the centre comes out at 0 dB and elsewhere at -10
         let fs = 48000.0;
         let mut d = Dsp::new(fs);
-        let s = Settings { bmode: true, bell: true, bell_hz: 1000.0, bell_db: 10.0, bell_q: 2.0, guard: false, ..Settings::default() };
+        let s = Settings { bmode: true, bell: true, bell_hz: 1000.0, bell_db: 10.0, bell_q: 2.0, guard: Guard::Off, ..Settings::default() };
         d.set(&s);
         d.reset();
         for (hz, want) in [(1000.0, 0.0), (100.0, -10.0)] {
@@ -970,7 +986,7 @@ mod tests {
         let fs = 48000.0;
         let mut d = Dsp::new(fs);
         let s = Settings {
-            gain_db: 6.0, bmode: true, harm: Harm::Sat(Sat::Hard), drive_db: 24.0,
+            gain_db: 6.0, bmode: true, harm: Some(1), drive_db: 12.0, sat: true, bands: [Band { shape: Shape::Sat(Sat::Hard), drive_db: 12.0, mix: 1.0 }; 3],
             feed: Feed::Strong, os: MAX_OS, ..Settings::default()
         };
         d.set(&s);
@@ -987,10 +1003,10 @@ mod tests {
         let fs = 48000.0;
         let secs = 10.0;
         for (name, s) in [
-            ("all off", Settings { guard: false, ..Settings::default() }),
+            ("all off", Settings { guard: Guard::Off, ..Settings::default() }),
             ("B-Mode + crossfeed + guard", Settings { bmode: true, feed: Feed::Medium, gain_db: -3.0, ..Settings::default() }),
         ].into_iter().chain((0..=MAX_OS).map(|k| ("everything on", Settings {
-            bmode: true, harm: Harm::Tube(0), drive_db: 3.0, feed: Feed::Medium, gain_db: 3.0, os: k, ..Settings::default()
+            bmode: true, harm: Some(0), drive_db: 3.0, sat: true, bands: [Band { shape: Shape::Sat(Sat::Asym), drive_db: 12.0, mix: 1.0 }; 3], feed: Feed::Medium, gain_db: 3.0, os: k, ..Settings::default()
         }))) {
             let mut d = Dsp::new(fs);
             d.set(&s);

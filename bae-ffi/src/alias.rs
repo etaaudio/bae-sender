@@ -3,13 +3,11 @@
 // tone goes through each style at full drive; whatever comes out between 20 Hz and 20 kHz that isn't one of its
 // harmonics (or within 100 Hz of one) is counted, the loudest one, in dBFS.
 // The tables in docs/sound-checks.md:  cargo test --release alias_table -- --ignored --nocapture
-use crate::dsp::{Dsp, Harm, Sat, Settings};
+use crate::dsp::{Dsp, Settings};
 use crate::safety::styles;
 use std::f64::consts::PI;
 
-// dBFS at the oversampling Auto picks. Full drive is a saturator at +24 dB, all but a square wave.
-pub const ALIAS_MAX_DB: f64 = -57.0;
-pub const ALIAS_MAX_12_DB: f64 = -70.0; // saturators at +12 dB, and the tubes
+pub const ALIAS_MAX_DB: f64 = -70.0; // dBFS, every style at full drive, at the oversampling Auto picks
 
 fn fft(re: &mut [f64], im: &mut [f64]) {
     let n = re.len();
@@ -67,24 +65,17 @@ pub fn worst(fs: f32, s: &Settings, hz: f64, amp: f64) -> (f64, f64) {
 
 const TONES: [f64; 6] = [3000.0, 5000.0, 7000.0, 10000.0, 15000.0, 19000.0];
 
-fn full(harm: Harm, os: usize) -> Settings {
-    Settings { harm, os, drive_db: if matches!(harm, Harm::Sat(_)) { 24.0 } else { 5.0 }, hp_hz: 150.0, levels: [-20.0; 5], ..Settings::default() }
-}
-
 fn over_tones(fs: f32, s: &Settings) -> f64 { TONES.iter().map(|&t| worst(fs, s, t, 0.9).0).fold(-240.0, f64::max) }
 
 #[test]
 fn alias_stays_under_the_limit() {
     let bad: Vec<String> = std::thread::scope(|on| {
-        let each: Vec<_> = styles().into_iter().map(|(name, harm)| on.spawn(move || {
+        let each: Vec<_> = styles().into_iter().map(|(name, style)| on.spawn(move || {
             let mut bad = vec![];
             for fs in [44100.0, 48000.0, 96000.0, 192000.0, 384000.0] {
-                let s = full(harm, crate::os_for_rate(fs));
-                for (s, max) in [(s, if matches!(harm, Harm::Sat(_)) { ALIAS_MAX_DB } else { ALIAS_MAX_12_DB }), (Settings { drive_db: s.drive_db.min(12.0), ..s }, ALIAS_MAX_12_DB)] {
-                    for t in TONES {
-                        let (a, f) = worst(fs, &s, t, 0.9);
-                        if a > max { bad.push(format!("{name} +{} dB at {fs}: {t} Hz makes {f:.0} Hz at {a:.1} dBFS", s.drive_db)) }
-                    }
+                for t in TONES {
+                    let (a, f) = worst(fs, &Settings { os: crate::os_for_rate(fs), ..style }, t, 0.9);
+                    if a > ALIAS_MAX_DB { bad.push(format!("{name} at {fs}: {t} Hz makes {f:.0} Hz at {a:.1} dBFS")) }
                 }
             }
             bad
@@ -103,7 +94,7 @@ fn alias_table() {
             for os in 0..=4 {
                 if fs * (1 << os) as f32 > 1_600_000.0 { continue }
                 each.push(on.spawn(move || {
-                    let v: Vec<String> = styles().into_iter().skip(1).map(|(_, h)| format!("{:.0}", over_tones(fs, &full(h, os)))).collect();
+                    let v: Vec<String> = styles().into_iter().skip(1).map(|(_, s)| format!("{:.0}", over_tones(fs, &Settings { os, ..s }))).collect();
                     format!("| {} kHz | {}x{} | {} |", fs / 1000.0, 1 << os, if crate::os_for_rate(fs) == os { " (Auto)" } else { "" }, v.join(" | "))
                 }));
             }
@@ -114,6 +105,4 @@ fn alias_table() {
     rows.iter().for_each(|r| println!("{r}"));
     let g = Settings { gain_db: 20.0, os: crate::os_for_rate(48000.0), ..Settings::default() };
     println!("clip guard alone, gain +20 dB, 48 kHz: {:.0}", over_tones(48000.0, &g));
-    let s = Settings { drive_db: 12.0, ..full(Harm::Sat(Sat::Hard), crate::os_for_rate(48000.0)) };
-    println!("Hard at +12 dB, 48 kHz, Auto: {:.0}", over_tones(48000.0, &s));
 }
