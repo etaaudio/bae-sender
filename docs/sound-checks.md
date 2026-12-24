@@ -50,7 +50,12 @@ be cut flat.
 -20 dBFS below 5 Hz, and no step larger than 3 times a 50 Hz tone's own. Before, 84 of these changes jumped, the worst by
 47 times. When sound stops, what the effects still hold is gone within half a second, and not-a-number, infinite or absurdly loud input never reaches the output.
 
-**Not proven:** that this is what made an amp reboot. It fits, but it wasn't measured there.
+**The whole path, with the upsamplers** (`tests/test_amp.c`): bass and a 1 kHz tone through Asymmetric at full drive, to
+48 and 192 kHz with each filter, processed at up to 768 kHz, and as DSD64 and DSD256. 0.3.1 sent DC at -17 dBFS with
+every one of them; now it's -94 or lower. Changing between them while playing leaves less than -30 dBFS below 5 Hz.
+
+**The amp:** one amp rebooted to protect itself with Asymmetric and the upsamplers on. The DC above is the likely cause.
+It wasn't measured on the amp.
 
 ## Aliasing
 
