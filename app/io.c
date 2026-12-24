@@ -248,7 +248,7 @@ OSStatus bae_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const AudioBu
         if (p && p->fs != (float)fs) io->to_retire = p;
         else if (p && !io->active) {   /* from dry: the Tone fade brings it in; from silence: warmed up, then up over 20 ms */
             io->active = p;
-            if (io->v == 0) { io->hold = fs / 20; io->g = on ? 1.0f : 0.0f; }
+            if (io->v == 0) { io->hold = on ? fs / 20 : 0; io->g = on ? 1.0f : 0.0f; }
         }
         else if (p) { io->warming = p; io->warm_left = fs / 20; io->fade_len = fs / 50; io->fade_left = 0; }
     }

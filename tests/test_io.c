@@ -56,6 +56,12 @@ int main(void)
     bae_io_set_on(io, 0);
     run(io, in, out, FS / 4);
     for (int i = FS / 50 + B; i < FS / 4; i++) assert(out[2 * i] == in[2 * i]);
+    bae_io *off = bae_io_create(1024);   /* Tone off and a build at once: only the 20 ms fade-in */
+    bae_io_set_on(off, 0);
+    assert(bae_io_publish(off, bae_build_new(FS, &q, NULL)) == NULL);
+    run(off, in, out, FS / 4);
+    for (int i = FS / 50 + 1; i < FS / 4; i++) assert(out[2 * i] == in[2 * i]);
+    bae_io_destroy(off);
     bae_io_set_on(io, 1);   /* on, still no build: fades to silence */
     run(io, in, out, FS / 4);
     for (int i = 1; i < FS / 4; i++) assert(fabsf(out[2 * i] - out[2 * i - 2]) < 0.07f);
