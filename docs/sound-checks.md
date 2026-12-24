@@ -12,29 +12,29 @@ The table has the worst of all of them.
 
 | Style, full drive | DC | below 20 Hz | DC, gain +20 dB | below 20 Hz, gain +20 dB |
 |---|---|---|---|---|
-| Off | -184 | -125 | -76 | -63 |
-| 300B | -179 | -59 | -70 | -52 |
-| 845 | -179 | -60 | -60 | -49 |
-| 6SN7 | -173 | -52 | -66 | -45 |
-| 12AU7 | -175 | -51 | -70 | -45 |
-| Tape | -175 | -87 | -71 | -60 |
-| Vinyl | -180 | -62 | -68 | -53 |
-| Custom | -177 | -42 | -58 | -40 |
-| Soft | -102 | -60 | -68 | -53 |
-| Hard | -95 | -57 | -70 | -50 |
-| Asymmetric | -101 | -41 | -62 | -41 |
-| Gentle | -97 | -58 | -71 | -51 |
+| Off | -183 | -127 | -76 | -63 |
+| 300B | -183 | -59 | -65 | -55 |
+| 845 | -179 | -60 | -67 | -56 |
+| 6SN7 | -178 | -52 | -62 | -48 |
+| 12AU7 | -178 | -51 | -62 | -48 |
+| Tape | -175 | -87 | -72 | -59 |
+| Vinyl | -181 | -62 | -69 | -58 |
+| Custom | -180 | -42 | -58 | -40 |
+| Soft | -90 | -62 | -61 | -43 |
+| Hard | -96 | -58 | -60 | -40 |
+| Asymmetric | -111 | -41 | -60 | -41 |
+| Gentle | -95 | -59 | -60 | -41 |
 
 At higher processing rates, with B-Mode on:
 
 | Style | DC | below 20 Hz |
 |---|---|---|
-| Soft with B-Mode, processed at 192 kHz | -110 | -72 |
-| 300B with B-Mode, processed at 192 kHz | -189 | -84 |
-| Soft with B-Mode, processed at 768 kHz | -109 | -72 |
-| 300B with B-Mode, processed at 768 kHz | -204 | -84 |
-| Soft with B-Mode, processed at 1536 kHz | -111 | -72 |
-| 300B with B-Mode, processed at 1536 kHz | -205 | -84 |
+| Soft with B-Mode, processed at 192 kHz | -98 | -74 |
+| 300B with B-Mode, processed at 192 kHz | -186 | -84 |
+| Soft with B-Mode, processed at 768 kHz | -102 | -74 |
+| 300B with B-Mode, processed at 768 kHz | -215 | -84 |
+| Soft with B-Mode, processed at 1536 kHz | -104 | -73 |
+| 300B with B-Mode, processed at 1536 kHz | -214 | -84 |
 
 **Limits, any setting:** DC -55, anything below 20 Hz -40, nothing over full scale. On an amp that swings 40 V
 (100 W into 8 ohms), -55 dBFS is 0.07 V.
@@ -42,20 +42,47 @@ At higher processing rates, with B-Mode on:
 **Before, up to 0.3.1:** the same test gave DC at +9 for Asymmetric, +7 for Soft, -7 for the 845 and -1 for Custom (gain +20 dB, clip
 guard off; measured before the conversion to the DAC's format, which cuts at 0). A plain 50 Hz tone through Asymmetric at full drive had DC at -18.
 
-**What does it:** each stage that bends the wave has the part it added below 20 Hz taken out again, so bass in the
-music itself passes as it was. A last limiter keeps peaks at full scale, also with the clip guard off, where they used to
+**What does it:** after Harmonics everything below 20 Hz is taken out, the music's own too, while a style is on; bass above it
+keeps its level (0.2 dB down at 30 Hz, nothing from 50 Hz up). What the clip guard adds down there is taken out as well.
+A last limiter keeps peaks at full scale, also with the clip guard off, where they used to
 be cut flat.
+
+**A fault in 0.3.2:** it took DC and rumble out of only what Harmonics had added, and the filter's turn of phase then
+changed how loud bass is, more with more drive. The largest changes, against no filter at all:
+
+| dB | 30 Hz | 50 Hz | 80 Hz | 100 Hz | 200 Hz |
+|---|---|---|---|---|---|
+| Tubes, +0 dB | +1.0 | +0.6 | +0.4 | +0.4 | +0.3 |
+| Tubes, +5 dB | +3.4 | +1.9 | +1.0 | +0.8 | +0.5 |
+| Saturators, +6 dB, high-pass 150 Hz | +0.5 | +0.3 | -0.9 | -1.9 | -0.7 |
+| Saturators, +24 dB, high-pass 150 Hz | +8.1 | +1.4 | -12.9 | -5.5 | -0.6 |
+| Saturators, +6 dB, high-pass 20 Hz | -16.9 | -2.9 | -0.9 | -0.5 | +0.3 |
+| All of them, 0.3.3 | -0.2 | 0 | 0 | 0 | 0 |
+
+0.3.2 was also 0.3 dB louder at every note with the clip guard on. With nothing to bend, the level is now within 0.01 dB
+from 50 Hz to 18 kHz at every oversampling.
 
 **Changes while playing:** every style to every other, drive, mix, gain, B-Mode, crossfeed and the guard leave less than
 -20 dBFS below 5 Hz, and no step larger than 3 times a 50 Hz tone's own. Before, 84 of these changes jumped, the worst by
 47 times. When sound stops, what the effects still hold is gone within half a second, and not-a-number, infinite or absurdly loud input never reaches the output.
 
+**Changing the oversampling while playing** (`tests/test_switch.c`): up to 0.3.2 the filters were emptied in the middle of
+the sound, before the fade to the new setting began. The sound jumped by 0.45 to 1.18, where full scale is 1: ten to
+hundreds of times its own steps, with every style and with the peak guard alone. Now the old setting plays on until
+the new one has faded in, and the largest step is the sound's own. Every setting to every other, 12 styles, 5 rates.
+
+**Too much for the Mac:** oversampling is held to what fits twice in half a core of an M1 (a switch runs two at once): 16x
+up to 192 kHz, 8x at 384, 2x at 768, none above. If sound still can't be worked out in time, it fades to silence for
+5 seconds and tries again.
+
 **The whole path, with the upsamplers** (`tests/test_amp.c`): bass and a 1 kHz tone through Asymmetric at full drive, to
 48 and 192 kHz with each filter, processed at up to 768 kHz, and as DSD64 and DSD256. 0.3.1 sent DC at -17 dBFS with
-every one of them; now it's -94 or lower. Changing between them while playing leaves less than -30 dBFS below 5 Hz.
+every one of them; now it's -104 or lower. Changing between them, a late source or another source rate leaves less than
+-28 dBFS below 5 Hz and no jump: every cut is a 4 ms fade, a stream fades out before its format changes, and while
+the effects are built for a new rate it's silent (before, the plain sound played, at full level whatever the gain).
 
-**The amp:** one amp rebooted to protect itself with Asymmetric and the upsamplers on. The DC above is the likely cause.
-It wasn't measured on the amp.
+**The amp:** one amp rebooted to protect itself with Asymmetric and the upsamplers on, when some of the oversampling
+settings were chosen. The jump above is the likely cause, with the DC. Neither was measured on the amp.
 
 ## Aliasing
 
