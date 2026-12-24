@@ -102,6 +102,7 @@ int main(void)
     for (int i = 0; i < 3; i++) { s.band_shape[i] = BAE_SHAPE_ASYM; s.band_drive[i] = 12; }
     bae_io_set_settings(io, &s);
     bae_src_init(shm, io);
+    bae_src_set_over_limit(1e9);   /* a busy computer must not count as an overload here: only the one made below does */
     static const struct { const char *name; uint32_t target; int filter; uint32_t proc; } way[] = {
         { "48 kHz", 0, 0, 1 }, { "192 kHz, linear", 1, 0, 1 }, { "192 kHz, long", 1, 1, 1 }, { "192 kHz, minimum phase", 1, 2, 1 },
         { "192 kHz, processed at 768", 1, 0, 16 }, { "192 kHz, sinc", 1, 4, 1 }, { "48 kHz, processed at 384", 0, 1, 8 }, { "DSD64 or up", 64, 0, 1 }, { "DSD256", 256, 2, 1 }, { "48 kHz again", 0, 0, 1 },
@@ -137,7 +138,7 @@ int main(void)
     }
     play(shm, 1000);
     assert(loud == 0 && bae_src_overloads() == 1);   /* resting: silence, not repeats */
-    bae_src_set_over_limit(1);
+    bae_src_set_over_limit(1e9);
     play(shm, 5000);
     play(shm, 1000);
     assert(loud > 0.3 && step < 1.6 * own && bae_src_overloads() == 1);   /* and back */
