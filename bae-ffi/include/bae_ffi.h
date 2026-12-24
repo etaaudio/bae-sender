@@ -64,6 +64,8 @@ void  bae_dsp_free(Dsp *d);
 
 /* log2 of the oversampling factor used at fs: 3 below 88.2 kHz, 2 below 176.4 kHz, 1 below 352.8 kHz, else 0. */
 uint32_t bae_os_for_rate(uint32_t fs);
+uint32_t bae_dsp_os(const Dsp *d);   /* log2 of the oversampling d was built with */
+uint32_t bae_os_used(uint32_t fs, uint8_t os);   /* log2 of what runs: os (or Auto) at fs, capped to what a Mac can do */
 /* A tube table's (BAE_TUBE_*) 2nd-6th harmonics at full swing: levels (dB below the tone) and phases
    (+1/-1 against harmonics.js's signs). Custom starts from these. 0, or -1 for a bad index. */
 int32_t bae_tube_model(uint8_t tube, float levels[5], float phases[5]);
