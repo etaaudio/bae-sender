@@ -24,6 +24,16 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Our own Mac has no shellcheck. And with the Mac's job alone, skipped, update-parts.yml would see no passed test
+  # and never hand a newer eta-sender to our Mac.
+  scripts:
+    name: Scripts (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with: { ref: '${{ inputs.ref }}' }
+      - run: shellcheck -s sh installer/*.sh installer/scripts/postinstall packaging/macos-dmg.sh tests/*.sh   # as in tests/mac.sh
+
   macos:
     name: macOS (arm64)
     if: inputs.mac || github.event.pull_request.head.repo.fork   # else on our own Mac (ETA's packaging/mac-updates.sh)
