@@ -46,7 +46,7 @@ int main(void)
     assert(memcmp(in, out, sizeof(float) * 2 * (FS / 4)) == 0);
 
     /* 2. With a build, after the 20 ms fade-in: exactly what the DSP outputs on its own. */
-    bae_build *b = bae_build_new(FS, &s);
+    bae_build *b = bae_build_new(FS, &s, NULL);
     assert(b && bae_io_publish(io, b) == NULL);
     run(io, in, out, FS / 4);
     Dsp *d = bae_dsp_new(FS, &s);
@@ -60,7 +60,7 @@ int main(void)
     sine(in, FS, 1000, 0.5f);
     run(io, in, ref, FS / 4);                       /* steady state, before the swap */
     float before = rms(ref, FS / 8, FS / 4);
-    assert(bae_io_publish(io, bae_build_new(FS, &s)) == NULL);
+    assert(bae_io_publish(io, bae_build_new(FS, &s, NULL)) == NULL);
     run(io, in, out, FS / 4);
     for (int w = 0; w + 240 <= FS / 4; w += 240)   /* every 5 ms window through warm-up and fade */
         assert(fabsf(20 * log10f(rms(out, w, w + 240) / before)) < 0.1f);
@@ -69,7 +69,7 @@ int main(void)
     bae_build_free(old);
 
     /* 4. A build for the wrong rate is never used: it comes straight back. */
-    assert(bae_io_publish(io, bae_build_new(44100, &s)) == NULL);
+    assert(bae_io_publish(io, bae_build_new(44100, &s, NULL)) == NULL);
     run(io, in, out, B);
     old = bae_io_take_retired(io);
     assert(old);
@@ -99,7 +99,7 @@ int main(void)
     /* 8. Peak guard: full-scale 40 Hz with B-Mode +12 dB at 40 Hz stays at or below -0.3 dBFS. */
     bae_io_set_rate(io, FS);
     assert(bae_preset_parse("#v=1&n=Loud&bm=40&bdb=12", &s, msg, sizeof msg) == 0);
-    assert(bae_io_publish(io, bae_build_new(FS, &s)) == NULL);
+    assert(bae_io_publish(io, bae_build_new(FS, &s, NULL)) == NULL);
     sine(in, FS, 40, 1.0f);
     run(io, in, out, FS);
     float peak = 0;

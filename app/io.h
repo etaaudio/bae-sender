@@ -14,7 +14,7 @@ typedef struct { uint64_t buffers; double avg_ns, max_ns, period_ns; float guard
 
 bae_io    *bae_io_create(uint32_t max_frames);
 void       bae_io_destroy(bae_io *io);                     /* only after AudioDeviceStop: frees every build */
-bae_build *bae_build_new(float fs, const bae_settings *s);  /* NULL if s is invalid; allocates (main thread) */
+bae_build *bae_build_new(float fs, const bae_settings *s, const bae_ir *ir);  /* ir: for Convolution, or NULL. NULL if s is invalid; allocates (main thread) */
 void       bae_build_free(bae_build *b);
 bae_build *bae_io_publish(bae_io *io, bae_build *b);        /* returns a build the callback hadn't taken; caller frees */
 bae_build *bae_io_take_retired(bae_io *io);                 /* caller frees; NULL if none */

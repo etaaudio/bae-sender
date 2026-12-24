@@ -17,6 +17,7 @@
 // Harmonics, the Saturator and the clip guard's soft clip run oversampled, 1x to 16x, through cascaded
 // polyphase IIR half-band filters (near-zero latency, so nothing is reported to the host).
 
+use crate::conv::{Conv, Ir, Shaping};
 use std::f64::consts::PI;
 
 pub const N: usize = 4097; // points per curve, as in tube.js
@@ -46,7 +47,7 @@ pub enum Through { Stereo, Mid, Side }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Guard { Off, Limiter, Cap } // Cap: no limiter, but gain and B-Mode stay where nothing can clip
 
-// The stages, in page.js's order. Conv does nothing yet; it keeps its place, so an order survives a round trip.
+// The stages, in page.js's order.
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Stage { Beef, Tube, Sat, Feed, Conv, Pad, Guard }
 pub const STAGES: [Stage; 7] = [Stage::Beef, Stage::Tube, Stage::Sat, Stage::Feed, Stage::Conv, Stage::Pad, Stage::Guard];
@@ -78,6 +79,9 @@ pub struct Settings {
     pub feed_us: f32,
     pub feed_res: f32,
     pub feed_src: f32,
+    pub conv: bool, // only with a response: Dsp::load
+    pub conv_mix: f32,  // 0..1
+    pub conv_trim: f32, // dB on the wet sound, -24..12
     pub guard: Guard,
     pub order: [Stage; 7],
     pub os: usize, // log2 of the oversampling factor, 0..=4
@@ -91,7 +95,7 @@ impl Default for Settings {
             harm: None, drive_db: 0.0, mix: 1.0,
             sat: false, bands: [Band { shape: Shape::Sat(Sat::Asym), drive_db: 6.0, mix: 1.0 }, Band { shape: Shape::Sat(Sat::Soft), drive_db: 3.0, mix: 1.0 },
                 Band { shape: Shape::Off, drive_db: 0.0, mix: 1.0 }], xo: [250.0, 2500.0], through: Through::Stereo,
-            feed: Feed::Off, feed_db: 6.0, feed_hz: 700.0, feed_us: 280.0, feed_res: 6.0, feed_src: 0.0,
+            feed: Feed::Off, feed_db: 6.0, feed_hz: 700.0, feed_us: 280.0, feed_res: 6.0, feed_src: 0.0, conv: false, conv_mix: 1.0, conv_trim: 0.0,
             guard: Guard::Limiter, order: STAGES, os: 2,
         }
     }
@@ -563,6 +567,9 @@ pub struct Dsp {
     ring: [Vec<f32>; 2],
     wpos: usize,
     delay: f32,
+    // Convolution
+    conv: Option<Box<Conv>>,
+    conv_rumble: NoRumble,
     // Gain
     gain: f32,
     gain_to: f32,
@@ -603,6 +610,7 @@ impl Dsp {
             sat: fade, bands: [0; 3].map(|_| Shaper::new(fade)), xo: [[Bq64::default(); 2]; 2], through: Through::Stereo, sat_added: NoRumble::new(fs), sos: Oversampler::new(fs),
             feed: fade, direct: 1.0, cross: 0.0, lp_a: 0.0, feed_to: [1.0, 0.0, 0.0, 0.0], lp: [0.0; 2],
             ring: [vec![0.0; RING], vec![0.0; RING]], wpos: 0, delay: 0.0,
+            conv: None, conv_rumble: NoRumble::new(fs),
             gain: 1.0, gain_to: 1.0,
             guard: fade, clip, clip_was: [0.0; 2], gos: Oversampler::new(fs), thr: 1.0, env: 0.0,
             att: 1.0 - (-1.0 / (0.001 * fs)).exp(), rel: 1.0 - (-1.0 / (0.1 * fs)).exp(),
@@ -618,16 +626,27 @@ impl Dsp {
     pub fn guard_db(&self) -> f32 { self.env }
 
     // What only a new Dsp can change without a jump: s with the oversampling, order and mid/side this one runs.
-    pub fn as_built(&self, s: Settings) -> Settings { Settings { os: self.os, order: self.order, through: self.through, ..s } }
+    pub fn as_built(&self, s: Settings) -> Settings { Settings { os: self.os, order: self.order, through: self.through, conv: self.conv.is_some(), ..s } }
 
     pub fn os(&self) -> usize { self.os }
+
+    // Convolution with `ir`, before it plays: only a new Dsp can take one without a jump.
+    pub fn load(&mut self, ir: &Ir, shaping: Shaping) {
+        self.conv = Some(Box::new(Conv::new(self.fs as f64, ir, shaping)));
+        if let Some(s) = self.last.take() { self.set(&Settings { conv: true, ..s }) }
+    }
+
+    // After this many samples of silence Convolution is over too.
+    pub fn tail(&self) -> usize { self.conv.as_ref().map_or(0, |c| c.tail()) }
 
     // A change of curve that can be heard is still fading in.
     fn fading(&self) -> bool { self.harm.w > 0.0 && self.tube.fading() || self.sat.w > 0.0 && self.bands.iter().any(Shaper::fading) }
 
     pub fn reset(&mut self) {
         let last = self.want.take().or(self.last.take());
+        let conv = self.conv.take();
         *self = Dsp::new(self.fs);
+        self.conv = conv;
         if let Some(s) = last { self.set(&s) }
         self.snap();
     }
@@ -637,6 +656,7 @@ impl Dsp {
         for f in [&mut self.bmode, &mut self.use_bell, &mut self.harm, &mut self.sat, &mut self.feed, &mut self.guard] { f.w = if f.on { 1.0 } else { 0.0 } }
         self.gain = self.gain_to;
         self.pre = self.pre_to;
+        if let Some(c) = &mut self.conv { [c.mix, c.trim] = c.to }
         [self.direct, self.cross, self.lp_a, self.delay] = self.feed_to;
     }
 
@@ -723,12 +743,15 @@ impl Dsp {
             if self.feed.w == 0.0 { [self.direct, self.cross, self.lp_a, self.delay] = self.feed_to }
         }
 
+        // Convolution
+        if let Some(c) = &mut self.conv { c.to = [s.conv_mix, 10f32.powf(s.conv_trim / 20.0)] }
+
         // Gain
         let gain_db = if s.guard == Guard::Cap { s.gain_db.min(0.0) } else { s.gain_db };
         self.gain_to = 10f32.powf(gain_db / 20.0);
 
         // Clip guard: on only while something can push peaks past full scale (page.js overshootDb).
-        let over = s.gain_db.max(0.0) + past + if self.harm.on { 0.5 } else { 0.0 } + if s.sat { 6.5 } else { 0.0 };
+        let over = s.gain_db.max(0.0) + past + if self.harm.on { 0.5 } else { 0.0 } + if s.sat { 6.5 } else { 0.0 } + if s.conv { s.conv_trim.max(0.0) } else { 0.0 };
         self.guard.on = s.guard == Guard::Limiter && over > 0.0;
         let slope = 1.0 - 1.0 / GUARD_RATIO;
         self.thr = 10f32.powf((GUARD_CEILING_DB - over / GUARD_RATIO) / slope / 20.0);
@@ -806,7 +829,11 @@ impl Dsp {
                     x += w * (ox - x);
                     y += w * (oy - y);
                 }
-                Stage::Conv => {}
+                // A response can lift what lies below 20 Hz as far as it likes: taken out, as after the other two.
+                Stage::Conv => if let Some(c) = &mut self.conv {
+                    let [a, b] = c.run([x, y], self.glide);
+                    (x, y) = (self.conv_rumble.run(0, a as f64), self.conv_rumble.run(1, b as f64));
+                }
                 Stage::Pad => {
                 self.gain += (self.gain_to - self.gain) * self.glide;
                 x *= self.gain;
