@@ -56,6 +56,8 @@ vpath %.c daemon app shared sender eta-sender/eta-protocol/common eta-sender/lin
 daemon: build/baed
 
 build/obj/eta_send.o: eta-sender/linux/eta-send/main.c
+build/obj/baed.o: Makefile   # a new VERSION
+build/obj/baed.o: CFLAGS += -DBAE_VERSION='"$(VERSION)"'
 build/obj/%.o: %.c sender/*.h eta-sender/eta-protocol/common/*.h eta-sender/linux/eta-send/net_tx.h eta-sender/windows/source_drv.h app/*.h shared/*.h
 	mkdir -p build/obj
 	$(CC) $(CFLAGS) -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender $(ETA_INC) -Iapp -c $< -o $@
