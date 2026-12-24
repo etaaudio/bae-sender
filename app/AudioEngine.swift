@@ -279,7 +279,8 @@ final class AudioEngine: ObservableObject {
     /// baed keeps running when BAE Player quits, as etad does when ETA Player quits.
     func shutDown() {}
 
-    var oversampling: Int { rate > 0 ? 1 << Int(bae_os_for_rate(UInt32(rate))) : 1 }
+    /// What a choice of oversampling (0...4, or 255 for Auto) really runs at, at the rate the effects run at.
+    func oversampling(_ os: Int) -> Int { let r = outRate > 0 ? outRate : rate; return r > 0 ? 1 << Int(bae_os_used(UInt32(r), UInt8(clamping: os))) : 1 }
 }
 
 /// What EtaPanel (ETA Player's settings, build/EtaPanel.swift) talks to: baed here, etad in ETA Player.

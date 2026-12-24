@@ -102,6 +102,9 @@ check: $(RLIB)
 	$(CC) -std=c11 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ibae-ffi/include -Iapp \
 		tests/test_io.c app/io.c $(RLIB) -framework CoreAudio -o build/test_io
 	build/test_io
+	$(CC) -O2 -std=c11 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ibae-ffi/include -Iapp \
+		tests/test_switch.c app/io.c $(RLIB) -framework CoreAudio -o build/test_switch
+	build/test_switch
 	$(CC) -std=c11 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ishared \
 		tests/test_ring.c shared/ring.c -o build/test_ring
 	build/test_ring

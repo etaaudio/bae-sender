@@ -5,7 +5,8 @@
  * Settings changes reach the running build through a sequence-locked mailbox and bae_dsp_set, at
  * the next callback, as the VST applies its parameters every process() call. Builds (a Dsp for
  * one rate) are made only at start and on a rate change: they come in through `pending`, warm up
- * for 50 ms on the same input, crossfade in linearly over 20 ms, and leave through `retired`
+ * for 50 ms on the same input, crossfade in linearly over 20 ms, and leave through `retired`. While
+ * Tone is on and the rate has no build yet it's silent: the dry sound could be far louder than the wet
  * (design: docs/designs/eta-bae.md, "Audio callback"). */
 #include "io.h"
 #include <mach/mach_time.h>
@@ -23,6 +24,9 @@ struct bae_io {
     bae_build *active, *warming, *to_retire;
     uint32_t warm_left, fade_left, fade_len, silent;
     float g;                                  /* Tone fade, 0 dry .. 1 wet */
+    float v;                                  /* 0 while a new rate waits for its build, then up over 20 ms */
+    int waiting;
+    uint32_t hold;                            /* the new build runs this much longer before it's heard */
     /* shared */
     _Atomic(bae_build *) pending, retired;
     _Atomic uint32_t fs;
@@ -55,6 +59,7 @@ bae_io *bae_io_create(uint32_t max_frames)
     io->max = max_frames;
     io->dl = mem; io->dr = mem + max_frames; io->al = mem + 2 * max_frames;
     io->ar = mem + 3 * max_frames; io->bl = mem + 4 * max_frames; io->br = mem + 5 * max_frames;
+    io->v = 1;
     atomic_store(&io->on, 1);
     atomic_store(&io->fs, 48000);
     mach_timebase_info(&io->tb);
@@ -124,6 +129,7 @@ void bae_io_settings_counts(const bae_io *io, uint32_t out[3])
 }
 
 void bae_io_set_on(bae_io *io, int on) { atomic_store(&io->on, on != 0); atomic_store(&io->faded_out, 0); }
+uint32_t bae_io_active_os(const bae_io *io) { return io->active ? bae_dsp_os(io->active->dsp) : 99; }
 int  bae_io_faded_out(const bae_io *io) { return atomic_load(&io->faded_out); }
 
 void bae_io_read_stats(bae_io *io, bae_io_stats *out, int reset_max)
@@ -203,8 +209,11 @@ static void chunk(bae_io *io, const float *in, float *out, uint32_t n, uint32_t 
         float l = io->dl[i], r = io->dr[i];
         if (io->active && io->g >= 1.0f) { l = io->al[i]; r = io->ar[i]; }   /* exactly the DSP's output */
         else if (io->active && io->g > 0) { l += io->g * (io->al[i] - l); r += io->g * (io->ar[i] - r); }
-        out[2 * i] = zeros ? 0.0f : l;
-        out[2 * i + 1] = zeros ? 0.0f : r;
+        if (io->waiting && target == 0.0f && io->active) io->waiting = 0;   /* Tone went off meanwhile */
+        if (io->hold) io->hold--;
+        else if (!io->waiting && io->v < 1) io->v = fminf(1, io->v + step);
+        out[2 * i] = zeros ? 0.0f : io->v * l;
+        out[2 * i + 1] = zeros ? 0.0f : io->v * r;
     }
 }
 
@@ -227,14 +236,20 @@ OSStatus bae_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const AudioBu
     if (frames > out_frames) frames = out_frames;
     uint32_t fs = atomic_load_explicit(&io->fs, memory_order_relaxed);
 
-    /* A build for another rate is never used: drop it (and fall back to dry). */
-    if (io->active && io->active->fs != (float)fs && !io->to_retire) { io->to_retire = io->active; io->active = NULL; io->g = 0; }
+    /* A build for another rate is never used: drop it. */
+    if (io->active && io->active->fs != (float)fs && !io->to_retire) {
+        io->to_retire = io->active; io->active = NULL;
+        if (io->g > 0) { io->waiting = 1; io->v = 0; }   /* the cut itself: source_bae.c smooths it */
+    }
     if (io->warming && io->warming->fs != (float)fs && !io->to_retire) { io->to_retire = io->warming; io->warming = NULL; }
     retire(io);
     if (!io->warming && !io->to_retire) {
         bae_build *p = atomic_exchange_explicit(&io->pending, NULL, memory_order_acquire);
         if (p && p->fs != (float)fs) io->to_retire = p;
-        else if (p && !io->active) io->active = p;   /* from dry: the Tone fade brings it in */
+        else if (p && !io->active) {   /* from dry: the Tone fade brings it in; from a rate change: up from silence, warmed up */
+            io->active = p;
+            if (io->waiting) { io->waiting = 0; io->hold = fs / 20; io->g = atomic_load_explicit(&io->on, memory_order_relaxed) ? 1.0f : 0.0f; }
+        }
         else if (p) { io->warming = p; io->warm_left = fs / 20; io->fade_len = fs / 50; io->fade_left = 0; }
     }
 
