@@ -15,6 +15,7 @@
 #include <dispatch/dispatch.h>
 #include <ifaddrs.h>
 #include <membership.h>
+#include <pwd.h>
 #include <net/if.h>
 #include <net/if_media.h>
 #include <netinet/in.h>
@@ -30,7 +31,7 @@
 #include <xpc/xpc.h>
 
 #ifndef STATE_DIR   /* tests point it elsewhere */
-#define STATE_DIR  "/Library/Application Support/BAE"
+#define STATE_DIR  "/Library/Application Support/BAE/data"   /* nobody's; install.sh makes it */
 #endif
 #define STATE_FILE STATE_DIR "/state"
 #define DEVICE_ID  STATE_DIR "/device_id"
@@ -386,12 +387,22 @@ static char *status_json(void)
     return j;
 }
 
+/* The driver runs in Core Audio's helper, as _coreaudiod; root may anyway. As etad. */
+static bool is_coreaudio(uid_t u)
+{
+    struct passwd *ca = getpwnam("_coreaudiod");
+    return u == 0 || (ca && u == ca->pw_uid);
+}
+
 static void on_driver(xpc_connection_t p, xpc_object_t msg)
 {
     const char *t = xpc_dictionary_get_string(msg, "type");
     xpc_object_t r = xpc_dictionary_create_reply(msg);
     if (!r) return;
-    if (t && !strcmp(t, "attach")) {
+    if (!is_coreaudio(xpc_connection_get_euid(p))) {   /* the memory it would get is the Mac's sound */
+        fprintf(stderr, "baed: refused a driver that isn't Core Audio's (pid %d)\n", xpc_connection_get_pid(p));
+        xpc_dictionary_set_string(r, "error", "only for Core Audio");
+    } else if (t && !strcmp(t, "attach")) {
         xpc_object_t sh = xpc_shmem_create(shm, shm_size);
         xpc_dictionary_set_value(r, "shmem", sh);
         xpc_release(sh);
