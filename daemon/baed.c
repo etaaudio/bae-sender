@@ -327,7 +327,7 @@ static bool is_hex32(const char *v)
     return true;
 }
 
-/* `cycle <us>`, `rx_buffer <ms>` and `dsd auto|native|dop`: asked of the sender, or why not. */
+/* `cycle <us>`, `rx_buffer <ms>`, `autoswitch on|off` and `dsd auto|native|dop`: asked of the sender, or why not. */
 static const char *sender_setting(const char *t, const char *v)
 {
     if (!strcmp(t, "cycle")) {
@@ -339,6 +339,9 @@ static const char *sender_setting(const char *t, const char *v)
         uint32_t us = eta_buffer_parse(v);
         if (!us) return "rx_buffer: 0.25 to 500 ms, whole ms from 10 up";
         bae_sender_set_rx_buffer(us);
+    } else if (!strcmp(t, "autoswitch")) {
+        if (strcmp(v, "on") && strcmp(v, "off")) return "autoswitch: on or off";
+        bae_sender_autoswitch(!strcmp(v, "on"));
     } else {
         int how = !strcmp(v, "auto") ? 0 : !strcmp(v, "native") ? 1 : !strcmp(v, "dop") ? 2 : -1;
         if (how < 0) return "dsd: auto, native or dop";
@@ -467,7 +470,7 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
         else if (!strcmp(t, "rx_output")) { if (clean_list(v, ' ', 1, 4)) bae_sender_rx_output(v); else xpc_dictionary_set_string(r, "error", "rx_output: 1 to 4 ids, space-separated"); }
         else if (clean_list(v, ',', 0, 8)) bae_sender_group(v);
         else xpc_dictionary_set_string(r, "error", "group: up to 8 receivers, comma-separated");
-    } else if (!strcmp(t, "cycle") || !strcmp(t, "rx_buffer") || !strcmp(t, "dsd")) {   /* ETA's settings, as its socket takes them */
+    } else if (!strcmp(t, "cycle") || !strcmp(t, "rx_buffer") || !strcmp(t, "autoswitch") || !strcmp(t, "dsd")) {   /* ETA's settings, as its socket takes them */
         const char *v = xpc_dictionary_get_string(msg, "value"), *err = !is_admin(p) ? "needs an administrator" : sender_setting(t, v ? v : "");
         if (err) xpc_dictionary_set_string(r, "error", err);
     } else if (!strcmp(t, "sender_mode")) {   /* normal, priority or standby; kept */

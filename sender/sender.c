@@ -22,6 +22,7 @@ static pthread_t thread;
 static _Atomic int running, stopping, unpair_asked, mode_asked;   /* mode_asked: 0 none, else the mode + 1 */
 static _Atomic int mode_now;   /* kept across the sender's restarts (a new interface, a fault) */
 static _Atomic int dsd_asked;    /* 0 none, else the choice + 1 */
+static _Atomic int autoswitch_asked;   /* 0 none, 1 off, 2 on */
 static _Atomic uint32_t cycle_asked;       /* us */
 static _Atomic uint32_t rx_buffer_asked;   /* us, as ETA's status_take_rx_buffer gives it */
 /* Text requests from baed (validated there), taken once by the sender's loop; "" = none. */
@@ -58,6 +59,7 @@ bool status_take_unpair(void) { return atomic_exchange(&unpair_asked, 0); }
 uint32_t status_take_cycle(void) { return atomic_exchange(&cycle_asked, 0); }
 uint32_t status_take_rx_buffer(void) { return atomic_exchange(&rx_buffer_asked, 0); }
 int status_take_dsd(void) { return atomic_exchange(&dsd_asked, 0) - 1; }
+int status_take_autoswitch(void) { return atomic_exchange(&autoswitch_asked, 0) - 1; }
 int status_take_mode(void) { return atomic_exchange(&mode_asked, 0) - 1; }
 static bool take(char *box, bool *set, char *out, size_t cap)
 {
@@ -133,6 +135,7 @@ void bae_sender_unpair(void) { atomic_store(&unpair_asked, 1); }
 void bae_sender_mode(int m) { atomic_store(&mode_now, m); atomic_store(&mode_asked, m + 1); }
 void bae_sender_set_rx_buffer(uint32_t us) { atomic_store(&rx_buffer_asked, us); }
 void bae_sender_set_cycle(uint32_t us) { atomic_store(&cycle_asked, us); }
+void bae_sender_autoswitch(bool on) { atomic_store(&autoswitch_asked, on + 1); }
 void bae_sender_set_dsd(int how) { atomic_store(&dsd_asked, how + 1); }
 static void put(char *box, size_t cap, bool *set, const char *v)
 {
