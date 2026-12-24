@@ -9,6 +9,8 @@
 mod dsp;
 #[cfg(test)]
 mod safety;
+#[cfg(test)]
+mod alias;
 
 use dsp::{Dsp, Feed, Harm, Sat, Settings};
 use std::ffi::{c_char, CStr};
@@ -82,9 +84,9 @@ impl bae_settings {
 
 // ---- DSP ----------------------------------------------------------------------------------------
 
-/// log2 of the oversampling factor, so the oversampled rate stays at or below 192 kHz.
+/// log2 of the oversampling factor, so the curves run at 352.8 kHz or more (alias.rs: what it takes).
 pub fn os_for_rate(fs: f32) -> usize {
-    if fs < 88_200.0 { 2 } else if fs < 176_400.0 { 1 } else { 0 }
+    if fs < 88_200.0 { 3 } else if fs < 176_400.0 { 2 } else if fs < 352_800.0 { 1 } else { 0 }
 }
 
 fn within(x: f32, lo: f32, hi: f32) -> bool { x.is_finite() && x >= lo && x <= hi }
@@ -547,8 +549,8 @@ mod ffi_tests {
 
     #[test]
     fn oversampling_per_rate() {
-        let got: Vec<u32> = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000].map(|r| bae_os_for_rate(r)).to_vec();
-        assert_eq!(got, [2, 2, 1, 1, 0, 0]);
+        let got: Vec<u32> = [44_100, 48_000, 88_200, 96_000, 176_400, 192_000, 352_800, 384_000].map(|r| bae_os_for_rate(r)).to_vec();
+        assert_eq!(got, [3, 3, 2, 2, 1, 1, 0, 0]);
     }
 
     #[test]
