@@ -208,7 +208,7 @@ final class AudioEngine: ObservableObject {
         switch w[0] {
         case "interface": iface = rest
         case "pair": ask("group", rest, cmd)   // BAE's sender picks its receiver with `group`
-        case "group", "cycle", "dsd", "unpair": ask(w[0], rest, cmd)
+        case "group", "cycle", "dsd", "autoswitch", "unpair": ask(w[0], rest, cmd)
         case "sender": ask("sender_mode", rest, cmd)
         case "rx":     // rx buffer <ms>, rx output <id> ..., rx pair <id>
             let r = rest.split(separator: " ", maxSplits: 1).map(String.init)
