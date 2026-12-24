@@ -31,12 +31,12 @@ int main(void)
     bae_src_init(shm, bae_io_create(1024));
     bae_sender_mode(0);
     assert(!bae_sender_start("lo0", id));
-    assert(shows("\"state\":\"DISCOVERING\"") && shows("\"dsd\":\"auto\"") && shows("\"cycle_setting_us\":500") && shows("\"sender_mode\":\"normal\""));
-    bae_sender_set_dsd(2); bae_sender_set_cycle(1000); bae_sender_mode(2);
-    assert(shows("\"dsd\":\"dop\"") && shows("\"cycle_setting_us\":1000") && shows("\"sender_mode\":\"standby\""));
+    assert(shows("\"state\":\"DISCOVERING\"") && shows("\"dsd\":\"auto\"") && shows("\"cycle_setting_us\":500") && shows("\"auto_switch\":true") && shows("\"sender_mode\":\"normal\""));
+    bae_sender_set_dsd(2); bae_sender_set_cycle(1000); bae_sender_autoswitch(false); bae_sender_mode(2);
+    assert(shows("\"dsd\":\"dop\"") && shows("\"cycle_setting_us\":1000") && shows("\"auto_switch\":false") && shows("\"sender_mode\":\"standby\""));
     bae_sender_stop();
     assert(!bae_sender_start("lo0", id));
-    assert(shows("\"dsd\":\"dop\"") && shows("\"cycle_setting_us\":1000") && shows("\"sender_mode\":\"standby\""));
+    assert(shows("\"dsd\":\"dop\"") && shows("\"cycle_setting_us\":1000") && shows("\"auto_switch\":false") && shows("\"sender_mode\":\"standby\""));
     bae_sender_stop();
     bae_sender_mode(0);   /* baed's mode wins over the one ETA's code saved */
     assert(!bae_sender_start("lo0", id));
@@ -45,8 +45,8 @@ int main(void)
     assert(!bae_sender_start("nosuch0", id));
     assert(shows("RESTARTING"));
     bae_sender_stop();
-    const char *files[] = { "device_id", "dsd", "cycle_us", "sender_mode" };
-    for (int i = 0; i < 4; i++) { snprintf(f, sizeof f, "%s/%s", dir, files[i]); assert(!unlink(f)); }   /* saved here, nowhere else */
+    const char *files[] = { "auto_switch", "device_id", "dsd", "cycle_us", "sender_mode" };
+    for (size_t i = 0; i < sizeof files / sizeof *files; i++) { snprintf(f, sizeof f, "%s/%s", dir, files[i]); assert(!unlink(f)); }   /* saved here, nowhere else */
     assert(!rmdir(dir));
     puts("test_sender: ok");
     return 0;
