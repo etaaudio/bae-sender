@@ -20,20 +20,20 @@ The table has the worst of all of them.
 | Tape | -175 | -87 | -72 | -59 |
 | Vinyl | -181 | -62 | -69 | -58 |
 | Custom | -180 | -42 | -58 | -40 |
-| Soft | -90 | -62 | -61 | -43 |
-| Hard | -96 | -58 | -60 | -40 |
-| Asymmetric | -111 | -41 | -60 | -41 |
-| Gentle | -95 | -59 | -60 | -41 |
+| Soft | -103 | -73 | -72 | -61 |
+| Hard | -103 | -69 | -72 | -60 |
+| Asymmetric | -102 | -53 | -71 | -42 |
+| Gentle | -103 | -71 | -72 | -60 |
 
 At higher processing rates, with B-Mode on:
 
 | Style | DC | below 20 Hz |
 |---|---|---|
-| Soft with B-Mode, processed at 192 kHz | -98 | -74 |
+| Soft with B-Mode, processed at 192 kHz | -214 | -85 |
 | 300B with B-Mode, processed at 192 kHz | -186 | -84 |
-| Soft with B-Mode, processed at 768 kHz | -102 | -74 |
+| Soft with B-Mode, processed at 768 kHz | -218 | -85 |
 | 300B with B-Mode, processed at 768 kHz | -215 | -84 |
-| Soft with B-Mode, processed at 1536 kHz | -104 | -73 |
+| Soft with B-Mode, processed at 1536 kHz | -209 | -85 |
 | 300B with B-Mode, processed at 1536 kHz | -214 | -84 |
 
 **Limits, any setting:** DC -55, anything below 20 Hz -40, nothing over full scale. On an amp that swings 40 V
@@ -85,6 +85,36 @@ the effects are built for a new rate it's silent (before, the plain sound played
 
 **The amp:** one amp rebooted to protect itself with Asymmetric and the upsamplers on, when some of the oversampling
 settings were chosen. The jump above is the likely cause, with the DC. Neither was measured on the amp.
+
+## Saturators: as loud at any Drive
+
+Soft, Hard, Asymmetric and Gentle keep the clean sound's loudness whatever the Drive and Mix. It's a fixed level for each
+curve, not a compressor: worked out from the curve so that noise at -16 dBFS RMS (music mastered to a usual -14, without
+the bass that stays clean) comes out as strong as it went in. BAE for Chrome uses the same maths. The table: how much louder
+than the clean sound, in dB, weighted as the ear hears it (ITU-R BS.1770), pink noise, high-pass at 150 Hz.
+
+| Drive | Mix | quiet, -24 dBFS | usual, -14 | loud, -8 | highest peak |
+|---|---|---|---|---|---|
+| Soft +0 dB | 100% | +0.1 | -0.0 | -2.3 | -0.3 |
+| Soft +6 dB | 100% | +0.6 | +0.0 | -2.3 | -0.3 |
+| Soft +12 dB | 100% | +1.7 | +0.1 | -2.8 | -0.3 |
+| Soft +24 dB | 100% | +6.2 | +0.3 | -3.8 | -0.3 |
+| Hard +0 dB | 100% | -0.0 | -0.0 | -2.6 | -0.3 |
+| Hard +6 dB | 100% | -0.0 | -0.0 | -2.2 | -0.3 |
+| Hard +12 dB | 100% | +0.8 | +0.1 | -3.0 | -0.3 |
+| Hard +24 dB | 100% | +6.9 | +0.3 | -4.0 | -0.3 |
+| Asymmetric +0 dB | 100% | +0.1 | -0.0 | -2.7 | -0.3 |
+| Asymmetric +6 dB | 100% | +0.3 | +0.0 | -2.5 | -0.3 |
+| Asymmetric +12 dB | 100% | +1.3 | +0.1 | -2.7 | -0.3 |
+| Asymmetric +24 dB | 100% | +5.9 | +0.3 | -3.8 | -0.3 |
+| Gentle +0 dB | 100% | +0.1 | -0.0 | -2.4 | -0.3 |
+| Gentle +6 dB | 100% | +0.3 | +0.0 | -2.2 | -0.3 |
+| Gentle +12 dB | 100% | +1.2 | +0.1 | -2.8 | -0.3 |
+| Gentle +24 dB | 100% | +6.5 | +0.3 | -3.9 | -0.3 |
+
+At the usual level it holds within 0.3 dB (limit in the test: 0.5). Quiet music still comes up at high Drive, and
+loud music is held back, at 0 dB of Drive by about 2.5 dB: the limiter keeps the peaks under full scale. A saturator
+evens out loud and quiet; only a compressor that follows the music could undo that.
 
 ## Aliasing
 
