@@ -19,7 +19,7 @@ ffi:
 # The "BAE" output device (a Core Audio HAL plug-in), built like ETA's mac/Driver/build.mk.
 driver: build/BAE.driver
 
-build/BAE.driver: driver/BAEDriver.c driver/Info.plist shared/ring.c shared/ring.h shared/bae_shm.h
+build/BAE.driver: driver/BAEDriver.c driver/Info.plist shared/ring.c shared/ring.h shared/bae_shm.h Makefile   # Makefile: a new VERSION
 	rm -rf $@
 	mkdir -p $@/Contents/MacOS
 	sed 's/__VERSION__/$(VERSION)/' driver/Info.plist > $@/Contents/Info.plist
