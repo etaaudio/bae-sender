@@ -1,6 +1,6 @@
 # eta-bae build (GNU make 3.81, as shipped with macOS). Design: docs/designs/eta-bae.md, items 3 and 9.
 # ponytail: bench and pkg arrive with Phase 5.
-VERSION := 0.3.1
+VERSION := 0.3.2
 MACOS    := 14.2
 TARGET   := aarch64-apple-darwin
 MANIFEST := --manifest-path bae-ffi/Cargo.toml
@@ -108,6 +108,9 @@ check: $(RLIB)
 	$(CC) -std=c11 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ibae-ffi/include -Ishared -Isender $(ETA_INC) -Iapp \
 		tests/test_source.c sender/source_bae.c sender/resample.c sender/dsd.c shared/ring.c app/io.c eta/common/eta_format.c eta/common/eta_proto.c $(RLIB) -framework CoreAudio -o build/test_source
 	build/test_source
+	$(CC) -O2 -std=c11 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ibae-ffi/include -Ishared -Isender $(ETA_INC) -Iapp \
+		tests/test_amp.c sender/source_bae.c sender/resample.c sender/dsd.c shared/ring.c app/io.c eta/common/eta_format.c eta/common/eta_proto.c $(RLIB) -framework CoreAudio -o build/test_amp
+	build/test_amp
 	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isender \
 		tests/test_resample.c sender/resample.c -o build/test_resample
 	build/test_resample
