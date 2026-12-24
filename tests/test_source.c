@@ -10,6 +10,7 @@
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 #include "eta_proto.h"
 
 void bae_src_init(bae_shm *s, bae_io *i);
@@ -30,6 +31,9 @@ uint32_t eta_send_caps(eta_cap_entry *out, uint32_t max)
     return n;
 }
 
+/* The format for a stream that has stopped for a moment: one that plays fades out first (tests/test_amp.c). */
+static drv_format next_format(void) { usleep(210000); return drv_get_format(); }
+
 int main(void)
 {
     bae_shm *shm = calloc(1, sizeof *shm);
@@ -48,7 +52,7 @@ int main(void)
     static const uint32_t pcm[] = { 44100, 48000, 88200, 96000, 176400, 192000 };   /* a DAC like the Eitr 2 */
     for (int i = 0; i < 6; i++) caps[ncaps++] = (eta_cap_entry){ ETA_FMT_S32_LE, pcm[i] };
 
-    drv_format f = drv_get_format();
+    drv_format f = next_format();
     assert(drv_open() == 0 && f.rate == 48000 && f.known && f.running && f.phys == ETA_PHYS_F32);
 
     /* 200 ms of a 1 kHz sine at half scale in the ring, read back 30 ms behind as S32 */
@@ -114,9 +118,9 @@ int main(void)
     /* output rate: at most 100 kHz gives the DAC's 96 kHz; the highest gives 192 kHz, and the stream
      * at 192 kHz carries the same tone at the same level */
     bae_src_set_target(100000);
-    assert(drv_get_format().rate == 96000);
+    assert(next_format().rate == 96000);
     bae_src_set_target(1);
-    assert(drv_get_format().rate == 192000);
+    assert(next_format().rate == 192000);
     wire = 192000;
     static uint8_t o4[480 * 4 * 8];
     for (int k = 0; k < 20; k++) bae_ring_write(&shm->ring, in, 480);
@@ -135,7 +139,7 @@ int main(void)
      * (705.6, 352.8 kHz): DSD64 as DoP at 176.4 kHz, from a 44.1 kHz source */
     atomic_store(&shm->rate, 44100);
     bae_src_set_target(256);
-    drv_format d = drv_get_format();
+    drv_format d = next_format();
     assert(d.rate == 176400 && d.phys == ETA_PHYS_S24_4);
     wire = 176400;
     static uint8_t dop[64 * 8];
@@ -146,20 +150,20 @@ int main(void)
     }
     /* with native DSD256 listed, DSD256 goes native at its word rate */
     caps[ncaps++] = (eta_cap_entry){ ETA_FMT_DSD_U32_BE, 352800 };
-    d = drv_get_format();
+    d = next_format();
     assert(d.rate == 352800 && d.phys == ETA_PHYS_DSD32);
     /* the DSD setting: DoP only leaves native DSD256 alone (DSD64 as DoP again); native only never sends DoP */
     dsd_choice = 2;
-    d = drv_get_format();
+    d = next_format();
     assert(d.rate == 176400 && d.phys == ETA_PHYS_S24_4);
     dsd_choice = 1;
-    d = drv_get_format();
+    d = next_format();
     assert(d.rate == 352800 && d.phys == ETA_PHYS_DSD32);
     ncaps--;
-    assert(drv_get_format().phys == ETA_PHYS_F32);
+    assert(next_format().phys == ETA_PHYS_F32);
     ncaps++;
     dsd_choice = 0;
-    drv_get_format();
+    next_format();
     wire = 352800;
     static uint8_t dsd[256 * 8];
     for (int k = 0; k < 40; k++) bae_ring_write(&shm->ring, in, 480);
@@ -176,7 +180,7 @@ int main(void)
     /* DSD1024 native (45 Mbit/s a channel, both channels' modulators at once) */
     caps[ncaps++] = (eta_cap_entry){ ETA_FMT_DSD_U32_BE, 1411200 };
     bae_src_set_target(1024);
-    d = drv_get_format();
+    d = next_format();
     assert(d.rate == 1411200 && d.phys == ETA_PHYS_DSD32);
     wire = 1411200;
     for (int k = 0; k < 40; k++) bae_ring_write(&shm->ring, in, 480);
