@@ -198,3 +198,32 @@ fn safety_table() {
     c.sort_by(|a, b| b.1.total_cmp(&a.1));
     println!("largest steps: {:?}", &c[..12]);
 }
+
+// How loud each bass note comes out against 1 kHz through the same style, dB.
+fn bass(harm: Harm, drive_db: f32, hz: f64) -> f64 {
+    let level = |hz: f64| {
+        let mut d = Dsp::new(48000.0);
+        d.set(&Settings { harm, drive_db, hp_hz: 20.0, guard: false, gain_db: -12.0, ..Settings::default() });
+        d.reset();
+        let mut l: Vec<f32> = (0..144000).map(|i| (0.9 * (2.0 * PI * hz * i as f64 / 48000.0).sin()) as f32).collect();
+        let mut r = l.clone();
+        d.process(&mut l, &mut r);
+        let (mut re, mut im) = (0.0, 0.0);
+        for (i, v) in l[96000..].iter().enumerate() { let p = 2.0 * PI * hz * i as f64 / 48000.0; re += *v as f64 * p.cos(); im += *v as f64 * p.sin(); }
+        db((re * re + im * im).sqrt() / 24000.0)
+    };
+    level(hz) - level(1000.0)
+}
+
+// A tube model treats every note alike: taking the rumble out may not make bass louder or quieter. (The saturators
+// work above their own high-pass, so bass differs there by design.)
+#[test]
+fn safety_bass_keeps_its_level() {
+    for (name, harm) in styles().into_iter().filter(|(_, h)| !matches!(h, Harm::Sat(_))) {
+        for hz in [30.0, 50.0, 80.0] {
+            let d = bass(harm, 5.0, hz);
+            println!("{name} {hz} Hz {d:+.2}");
+            assert!(d.abs() < 0.3, "{name}: {hz} Hz comes out {d:+.2} dB against 1 kHz");
+        }
+    }
+}
