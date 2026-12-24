@@ -4,7 +4,10 @@
 // Copied from bae-vst v0.1.0 (commit 2a6eefd858fb9b8553c65f977f18617b11f4201e). eta-bae owns this copy;
 // carry sound fixes across by hand. Recorded changes from the original:
 //   1. this header;
-//   2. pub fn guard_db(), the peak guard's current gain reduction in dB.
+//   2. pub fn guard_db(), the peak guard's current gain reduction in dB;
+//   3. safe output: NoRumble after Harmonics and after the clip guard, Limiter at the very end;
+//   4. every change glides: a new Harmonics curve fades in over the old one, B-Mode's modes and
+//      level and the crossfeed's amounts move over milliseconds. src/safety.rs checks 3 and 4.
 //
 // dsp.rs: the extension's Tone chain (page.js buildChain/tune), sample by sample, no host types.
 // Fixed order: B-Mode -> Harmonics -> Crossfeed -> Gain -> Clip guard (the extension's default).
@@ -20,6 +23,7 @@ const CURVES: &[u8] = include_bytes!("curves.bin");
 const BEEF_OVER_DB: f32 = 2.0;
 const GUARD_RATIO: f32 = 20.0;
 const GUARD_CEILING_DB: f32 = -0.3;
+const RUMBLE_HZ: f64 = 20.0;
 const FADE_S: f32 = 0.03; // stage on/off fade, as the extension's glide
 const MAX_OS: usize = 4; // log2: 16x
 
@@ -295,27 +299,6 @@ impl Oversampler {
 
 // ---- small pieces -------------------------------------------------------------------------
 
-// Direct form I biquad / first-order IIR (b2 = a2 = 0 for first order).
-#[derive(Clone, Copy, Default)]
-struct Iir { b0: f32, b1: f32, b2: f32, a1: f32, a2: f32, x1: f32, x2: f32, y1: f32, y2: f32 }
-
-impl Iir {
-    fn set(&mut self, b: [f64; 3], a: [f64; 3]) {
-        self.b0 = (b[0] / a[0]) as f32;
-        self.b1 = (b[1] / a[0]) as f32;
-        self.b2 = (b[2] / a[0]) as f32;
-        self.a1 = (a[1] / a[0]) as f32;
-        self.a2 = (a[2] / a[0]) as f32;
-    }
-    #[inline]
-    fn run(&mut self, x: f32) -> f32 {
-        let y = self.b0 * x + self.b1 * self.x1 + self.b2 * self.x2 - self.a1 * self.y1 - self.a2 * self.y2;
-        (self.x2, self.x1, self.y2, self.y1) = (self.x1, x, self.y1, y);
-        y
-    }
-    fn reset(&mut self) { (self.x1, self.x2, self.y1, self.y2) = (0.0, 0.0, 0.0, 0.0) }
-}
-
 // page.js beefShelf: first-order shelf, exactly `db` at `hz`, levelling off BEEF_OVER_DB further down.
 fn shelf_coefs(fs: f64, hz: f64, db: f64) -> ([f64; 3], [f64; 3]) {
     let amount = db.abs();
@@ -337,21 +320,39 @@ fn bell_coefs(fs: f64, hz: f64, db: f64, q: f64) -> ([f64; 3], [f64; 3]) {
     ([1.0 + alpha * a, -2.0 * c, 1.0 - alpha * a], [1.0 + alpha / a, -2.0 * c, 1.0 - alpha / a])
 }
 
-// A biquad in f64, transposed direct form II. The peaking filter needs it: a 10 Hz notch at a
-// 768 kHz processing rate has poles a hair from 1, which f32 can't place or run cleanly.
+// A biquad (or first order: b2 = a2 = 0) in f64, transposed direct form II. f64: a 10 Hz notch at a 768 kHz
+// processing rate has poles a hair from 1, which f32 can't place or run cleanly. New coefficients glide in: all
+// in-between ones are stable too (a biquad's stable a1, a2 are a triangle, with nothing outside between two in it).
 #[derive(Clone, Copy, Default)]
-struct Bq64 { b0: f64, b1: f64, b2: f64, a1: f64, a2: f64, z1: f64, z2: f64 }
+struct Bq64 { c: [f64; 5], to: [f64; 5], left: u32, z1: f64, z2: f64 }
 
 impl Bq64 {
     fn set(&mut self, b: [f64; 3], a: [f64; 3]) {
-        (self.b0, self.b1, self.b2, self.a1, self.a2) = (b[0] / a[0], b[1] / a[0], b[2] / a[0], a[1] / a[0], a[2] / a[0]);
+        self.to = [b[0] / a[0], b[1] / a[0], b[2] / a[0], a[1] / a[0], a[2] / a[0]];
+        self.c = self.to;
+        self.left = 0;
     }
-    fn run(&mut self, x: f32) -> f32 {
-        let x = x as f64;
-        let y = self.b0 * x + self.z1;
-        self.z1 = self.b1 * x - self.a1 * y + self.z2;
-        self.z2 = self.b2 * x - self.a2 * y;
-        y as f32
+    // Over `n` samples instead, if the filter is in use.
+    fn glide(&mut self, b: [f64; 3], a: [f64; 3], n: u32) {
+        if self.z1 == 0.0 && self.z2 == 0.0 { return self.set(b, a) }
+        let was = (self.c, self.to, self.left);
+        self.set(b, a);
+        if self.to == was.1 { (self.c, _, self.left) = was } else { self.c = was.0; self.left = n }
+    }
+    fn reset(&mut self) { (self.z1, self.z2, self.c, self.left) = (0.0, 0.0, self.to, 0) }
+    #[inline]
+    fn run(&mut self, x: f32) -> f32 { self.run64(x as f64) as f32 }
+    #[inline]
+    fn run64(&mut self, x: f64) -> f64 {
+        if self.left > 0 {
+            for (c, to) in self.c.iter_mut().zip(self.to) { *c += (to - *c) / self.left as f64 }
+            self.left -= 1;
+        }
+        let [b0, b1, b2, a1, a2] = self.c;
+        let y = b0 * x + self.z1;
+        self.z1 = b1 * x - a1 * y + self.z2;
+        self.z2 = b2 * x - a2 * y;
+        y
     }
 }
 
@@ -361,6 +362,57 @@ fn highpass_coefs(fs: f64, hz: f64) -> ([f64; 3], [f64; 3]) {
     let alpha = w.sin() / (2.0 * std::f64::consts::FRAC_1_SQRT_2);
     let c = w.cos();
     ([(1.0 + c) / 2.0, -(1.0 + c), (1.0 + c) / 2.0], [1.0 + alpha, -2.0 * c, 1.0 - alpha])
+}
+
+// A curve that bends one side of the wave more than the other makes DC, and the difference between two
+// notes, which can lie below hearing: both can make an amp protect itself. This takes them out of what a
+// stage added (after - before), so bass in the music itself passes as it was. 4th-order, below 20 Hz.
+#[derive(Clone, Copy)]
+struct NoRumble([[Bq64; 2]; 2]);
+
+impl NoRumble {
+    fn new(fs: f32) -> Self {
+        let w = 2.0 * PI * RUMBLE_HZ / fs as f64;
+        let c = w.cos();
+        let f = [0.541196100146197, 1.306562964876377].map(|q| { // Butterworth's two pairs
+            let alpha = w.sin() / (2.0 * q);
+            let mut f = Bq64::default();
+            f.set([(1.0 + c) / 2.0, -(1.0 + c), (1.0 + c) / 2.0], [1.0 + alpha, -2.0 * c, 1.0 - alpha]);
+            f
+        });
+        NoRumble([f; 2])
+    }
+    fn reset(&mut self) { self.0.iter_mut().flatten().for_each(Bq64::reset) }
+    #[inline]
+    fn run(&mut self, ch: usize, after: f32, before: f32) -> f32 {
+        let d = after as f64 - before as f64;
+        let [a, b] = &mut self.0[ch];
+        (after as f64 - (d - b.run64(a.run64(d)))) as f32
+    }
+}
+
+// The last thing before the output: nothing over full scale leaves, whatever the settings (what does is cut flat
+// further on, and a lopsided wave cut flat is DC). Turns down at once, holds for 0.2 s so the
+// level does not wobble with the wave or a slow beat, then lets go. At or under full scale it changes nothing
+// (with the clip guard on, its ceiling).
+struct Limiter { g: f32, hold: u32, hold_for: u32, rel: f32 }
+
+impl Limiter {
+    fn new(fs: f32) -> Self { Limiter { g: 1.0, hold: 0, hold_for: (0.2 * fs) as u32, rel: 1.0 - (-1.0 / (0.3 * fs)).exp() } }
+    #[inline]
+    fn run(&mut self, x: f32, y: f32, top: f32) -> (f32, f32) {
+        let peak = x.abs().max(y.abs());
+        if peak * self.g > top {
+            self.g = top / peak;
+            self.hold = self.hold_for;
+        } else if self.hold > 0 {
+            self.hold -= 1;
+        } else if self.g < 1.0 {
+            self.g += (1.0 - self.g) * self.rel;
+            if self.g > 0.99999 { self.g = 1.0 }
+        }
+        if self.g == 1.0 { (x, y) } else { ((x * self.g).clamp(-top, top), (y * self.g).clamp(-top, top)) }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -376,6 +428,9 @@ impl Fade {
     }
 }
 
+// A Harmonics curve as shape() runs it.
+struct Curve { table: Vec<f32>, drive_in: f32, makeup: f32, sat: bool }
+
 const RING: usize = 1024; // crossfeed delay line; 700 us fits up to ~1.4 MHz
 
 // ---- the chain ----------------------------------------------------------------------------
@@ -383,28 +438,31 @@ const RING: usize = 1024; // crossfeed delay line; 700 us fits up to ~1.4 MHz
 pub struct Dsp {
     fs: f32,
     last: Option<Settings>,
+    want: Option<Settings>, // the newest settings, while a change of curve is still fading in
+    glide: f32,
     curve_key: Option<(Harm, u32, u32, [u32; 5], [u32; 5])>,
     os: usize,
     // B-Mode
     bmode: Fade,
     pre: f32,
-    shelf: [Iir; 2],
+    pre_to: f32,
+    shelf: [Bq64; 2],
     bell: [Bq64; 2],
-    use_bell: bool,
+    use_bell: Fade,
     // Harmonics
     harm: Fade,
-    table: Vec<f32>,
-    drive_in: f32,
-    makeup: f32,
-    sat: bool,
+    now: Curve,
+    old: Curve,
+    swap: Fade, // from old to now
+    added: NoRumble,
     hos: Oversampler,
-    hp: [Iir; 2],
+    hp: [Bq64; 2],
     // Crossfeed
     feed: Fade,
     direct: f32,
     cross: f32,
     lp_a: f32,
-    flat: bool,
+    feed_to: [f32; 4], // direct, cross, lp_a, delay: where they are heading
     lp: [f32; 2],
     ring: [Vec<f32>; 2],
     wpos: usize,
@@ -412,7 +470,6 @@ pub struct Dsp {
     // Gain
     gain: f32,
     gain_to: f32,
-    gain_k: f32,
     // Clip guard
     guard: Fade,
     clip: Vec<f32>,
@@ -421,6 +478,11 @@ pub struct Dsp {
     env: f32,
     att: f32,
     rel: f32,
+    slow_g: f32,
+    slow_k: f32,
+    guarded: NoRumble,
+    limiter: Limiter,
+    top: f32, // the clip guard's ceiling
 }
 
 impl Dsp {
@@ -429,15 +491,17 @@ impl Dsp {
         let mut clip = vec![0.0; N];
         soft_clip_curve(&mut clip);
         let mut d = Dsp {
-            fs, last: None, curve_key: None, os: 2,
-            bmode: fade, pre: 1.0, shelf: [Iir::default(); 2], bell: [Bq64::default(); 2], use_bell: false,
-            harm: fade, table: vec![0.0; N], drive_in: 1.0, makeup: 1.0, sat: false,
-            hos: Oversampler::new(), hp: [Iir::default(); 2],
-            feed: fade, direct: 1.0, cross: 0.0, lp_a: 0.0, flat: false, lp: [0.0; 2],
+            fs, last: None, want: None, glide: 1.0 - (-1.0 / (0.01 * fs)).exp(), curve_key: None, os: 2,
+            bmode: fade, pre: 1.0, pre_to: 1.0, shelf: [Bq64::default(); 2], bell: [Bq64::default(); 2], use_bell: fade,
+            harm: fade, now: Curve { table: vec![0.0; N], drive_in: 1.0, makeup: 1.0, sat: false },
+            old: Curve { table: vec![0.0; N], drive_in: 1.0, makeup: 1.0, sat: false }, swap: fade, added: NoRumble::new(fs),
+            hos: Oversampler::new(), hp: [Bq64::default(); 2],
+            feed: fade, direct: 1.0, cross: 0.0, lp_a: 0.0, feed_to: [1.0, 0.0, 0.0, 0.0], lp: [0.0; 2],
             ring: [vec![0.0; RING], vec![0.0; RING]], wpos: 0, delay: 0.0,
-            gain: 1.0, gain_to: 1.0, gain_k: 1.0 - (-1.0 / (0.01 * fs)).exp(),
+            gain: 1.0, gain_to: 1.0,
             guard: fade, clip, gos: Oversampler::new(), thr: 1.0, env: 0.0,
             att: 1.0 - (-1.0 / (0.001 * fs)).exp(), rel: 1.0 - (-1.0 / (0.1 * fs)).exp(),
+            slow_g: 1.0, slow_k: 1.0 - (-1.0 / (0.5 * fs)).exp(), guarded: NoRumble::new(fs), limiter: Limiter::new(fs), top: 10f32.powf(GUARD_CEILING_DB / 20.0),
         };
         d.set(&Settings::default());
         d
@@ -447,7 +511,7 @@ impl Dsp {
     pub fn guard_db(&self) -> f32 { self.env }
 
     pub fn reset(&mut self) {
-        let last = self.last.take();
+        let last = self.want.take().or(self.last.take());
         *self = Dsp::new(self.fs);
         if let Some(s) = last { self.set(&s) }
         self.snap();
@@ -455,14 +519,19 @@ impl Dsp {
 
     // Jump every fade and the gain to where it is heading (start of playback: nothing to click).
     fn snap(&mut self) {
-        for f in [&mut self.bmode, &mut self.harm, &mut self.feed, &mut self.guard] { f.w = if f.on { 1.0 } else { 0.0 } }
+        for f in [&mut self.bmode, &mut self.use_bell, &mut self.harm, &mut self.swap, &mut self.feed, &mut self.guard] { f.w = if f.on { 1.0 } else { 0.0 } }
         self.gain = self.gain_to;
+        self.pre = self.pre_to;
+        [self.direct, self.cross, self.lp_a, self.delay] = self.feed_to;
     }
 
     // Cheap unless something changed; a new Harmonics curve costs well under a millisecond.
     pub fn set(&mut self, s: &Settings) {
+        if self.swap.w < 1.0 && self.last.is_some() && self.harm.w > 0.0 { self.want = Some(*s); return } // process() takes it when the last one is in
+        self.want = None;
         if self.last == Some(*s) { return }
         let fs = self.fs as f64;
+        let soon = (FADE_S * self.fs) as u32;
         if s.os != self.os {
             self.os = s.os.min(MAX_OS);
             self.hos.reset();
@@ -474,48 +543,55 @@ impl Dsp {
         let bdb = if s.bell { s.bell_db } else { s.bmode_db };
         let lifts = s.bmode && bdb > 0.0;
         self.bmode.on = s.bmode && bdb != 0.0;
-        self.use_bell = s.bell;
+        self.use_bell.on = s.bell;
         if self.bmode.on {
-            if s.bell {
+            {
                 let (b, a) = bell_coefs(fs, (s.bell_hz as f64).min(0.45 * fs), s.bell_db as f64, s.bell_q as f64);
-                self.bell.iter_mut().for_each(|f| f.set(b, a));
-            } else {
+                self.bell.iter_mut().for_each(|f| f.glide(b, a, soon));
+            }
+            {   // both run, so either is ready to fade in
                 let (b, a) = shelf_coefs(fs, s.bmode_hz as f64, s.bmode_db as f64);
-                self.shelf.iter_mut().for_each(|f| f.set(b, a));
+                self.shelf.iter_mut().for_each(|f| f.glide(b, a, soon));
             }
         }
-        self.pre = if lifts { 10f32.powf(-bdb / 20.0) } else { 1.0 };
+        self.pre_to = if lifts { 10f32.powf(-bdb / 20.0) } else { 1.0 };
 
         // Harmonics
         let was = self.harm.on;
         self.harm.on = s.harm != Harm::Off;
         if self.harm.on && self.harm.w == 0.0 && !was {
             self.hos.reset();
-            self.hp.iter_mut().for_each(Iir::reset);
+            self.hp.iter_mut().for_each(Bq64::reset);
+            self.added.reset();
         }
-        self.sat = matches!(s.harm, Harm::Sat(_));
-        let drive = if self.sat { 1.0 } else { 10f32.powf(s.drive_db.min(5.0) / 20.0) };
-        self.drive_in = drive / SPAN;
-        self.makeup = 1.0 / drive;
-        if self.sat {
+        let sat = matches!(s.harm, Harm::Sat(_));
+        if sat {
             let (b, a) = highpass_coefs(fs * (1 << self.os) as f64, s.hp_hz as f64);
-            self.hp.iter_mut().for_each(|f| f.set(b, a));
+            self.hp.iter_mut().for_each(|f| f.glide(b, a, soon << self.os));
         }
-        let key = (s.harm, if self.sat { s.drive_db.to_bits() } else { 0 }, s.mix.to_bits(),
+        let key = (s.harm, s.drive_db.to_bits(), s.mix.to_bits(),
             if s.harm == Harm::Custom { s.levels.map(f32::to_bits) } else { [0; 5] },
             if s.harm == Harm::Custom { s.phases.map(f32::to_bits) } else { [0; 5] });
         if self.harm.on && self.curve_key != Some(key) {
+            std::mem::swap(&mut self.now, &mut self.old);
+            let drive = if sat { 1.0 } else { 10f32.powf(s.drive_db.min(5.0) / 20.0) };
+            self.now.sat = sat;
+            self.now.drive_in = drive / SPAN;
+            self.now.makeup = 1.0 / drive;
+            let table = &mut self.now.table;
             match s.harm {
-                Harm::Tube(t) => (0..N).for_each(|i| self.table[i] = tube_point(t, i)),
-                Harm::Custom => harmonics_curve(&s.levels, &s.phases, &mut self.table),
-                Harm::Sat(sat) => saturator_curve(sat, s.drive_db, &mut self.table),
+                Harm::Tube(t) => (0..N).for_each(|i| table[i] = tube_point(t, i)),
+                Harm::Custom => harmonics_curve(&s.levels, &s.phases, table),
+                Harm::Sat(sat) => saturator_curve(sat, s.drive_db, table),
                 Harm::Off => {}
             }
             // Mix blends with a straight line inside the curve, so there is no dry path to comb against.
-            for (i, v) in self.table.iter_mut().enumerate() {
+            for (i, v) in table.iter_mut().enumerate() {
                 *v = s.mix * *v + (1.0 - s.mix) * SPAN * (2.0 * i as f32 / (N - 1) as f32 - 1.0);
             }
             self.curve_key = Some(key);
+            self.swap.on = true;
+            self.swap.w = if self.harm.w > 0.0 { 0.0 } else { 1.0 };
         }
 
         // Crossfeed
@@ -530,12 +606,14 @@ impl Dsp {
             Feed::Resistor => 20.0 * (1.0 + 10f32.powf(s.feed_res - s.feed_src)).log10(),
         };
         let amount = 10f32.powf(-db / 20.0);
-        self.direct = 1.0 / (1.0 + amount);
-        self.cross = amount / (1.0 + amount);
-        self.flat = matches!(s.feed, Feed::Mono | Feed::Resistor);
+        let flat = matches!(s.feed, Feed::Mono | Feed::Resistor); // no filter, no delay
         let (hz, us) = if s.feed == Feed::Custom { (s.feed_hz, s.feed_us) } else { (700.0, 280.0) };
-        self.lp_a = (-2.0 * std::f32::consts::PI * hz / self.fs).exp();
-        self.delay = if self.flat { 0.0 } else { (us * 1e-6 * self.fs).min((RING - 2) as f32) };
+        if self.feed.on { // off: fades out as it was
+            self.feed_to = [1.0 / (1.0 + amount), amount / (1.0 + amount),
+                if flat { 0.0 } else { (-2.0 * std::f32::consts::PI * hz / self.fs).exp() },
+                if flat { 0.0 } else { (us * 1e-6 * self.fs).min((RING - 2) as f32) }];
+            if self.feed.w == 0.0 { [self.direct, self.cross, self.lp_a, self.delay] = self.feed_to }
+        }
 
         // Gain
         self.gain_to = 10f32.powf(s.gain_db / 20.0);
@@ -556,35 +634,39 @@ impl Dsp {
     }
 
     pub fn process(&mut self, left: &mut [f32], right: &mut [f32]) {
+        if self.swap.w >= 1.0 || self.harm.w == 0.0 { if let Some(s) = self.want.take() { self.set(&s) } }
         let k = self.os;
         for (l, r) in left.iter_mut().zip(right.iter_mut()) {
             let (mut x, mut y) = (*l, *r);
 
             if !self.bmode.idle() {
-                let w = self.bmode.tick();
-                let (a, b) = if self.use_bell { (self.bell[0].run(x * self.pre), self.bell[1].run(y * self.pre)) }
-                             else { (self.shelf[0].run(x * self.pre), self.shelf[1].run(y * self.pre)) };
-                x += w * (a - x);
-                y += w * (b - y);
+                let (w, n) = (self.bmode.tick(), self.use_bell.tick());
+                self.pre += (self.pre_to - self.pre) * self.glide;
+                let (px, py) = (x * self.pre, y * self.pre);
+                let (sx, sy) = (self.shelf[0].run(px), self.shelf[1].run(py));
+                let (bx, by) = (self.bell[0].run(px), self.bell[1].run(py));
+                x += w * (sx + n * (bx - sx) - x);
+                y += w * (sy + n * (by - sy) - y);
             }
 
             if !self.harm.idle() {
-                let w = self.harm.tick();
-                let (table, din, mk, sat) = (&self.table, self.drive_in, self.makeup, self.sat);
+                let (w, n) = (self.harm.tick(), self.swap.tick());
+                let (now, old) = (&self.now, if n < 1.0 { Some((&self.old, n)) } else { None });
                 let [hl, hr] = &mut self.hp;
-                let [a, b] = self.hos.run([x, y], k, |[u, v]| [shape(table, hl, u, din, mk, sat), shape(table, hr, v, din, mk, sat)]);
+                let [a, b] = self.hos.run([x, y], k, |[u, v]| [shape(now, old, hl, u), shape(now, old, hr, v)]);
+                let (a, b) = (self.added.run(0, a, x), self.added.run(1, b, y));
                 x += w * (a - x);
                 y += w * (b - y);
             }
 
             if !self.feed.idle() {
                 let w = self.feed.tick();
-                let (fx, fy) = if self.flat { (x, y) } else {
-                    let a = self.lp_a;
-                    self.lp[0] = (1.0 - a) * x + a * self.lp[0];
-                    self.lp[1] = (1.0 - a) * y + a * self.lp[1];
-                    (self.lp[0], self.lp[1])
-                };
+                let k = self.glide;
+                for (v, to) in [&mut self.direct, &mut self.cross, &mut self.lp_a, &mut self.delay].into_iter().zip(self.feed_to) { *v += (to - *v) * k }
+                let a = self.lp_a; // 0 for Mono and Resistor: passes as it is
+                self.lp[0] = (1.0 - a) * x + a * self.lp[0];
+                self.lp[1] = (1.0 - a) * y + a * self.lp[1];
+                let (fx, fy) = (self.lp[0], self.lp[1]);
                 self.wpos = (self.wpos + 1) % RING;
                 self.ring[0][self.wpos] = fx;
                 self.ring[1][self.wpos] = fy;
@@ -600,7 +682,7 @@ impl Dsp {
                 y += w * (oy - y);
             }
 
-            self.gain += (self.gain_to - self.gain) * self.gain_k;
+            self.gain += (self.gain_to - self.gain) * self.glide;
             x *= self.gain;
             y *= self.gain;
 
@@ -615,11 +697,14 @@ impl Dsp {
                 // The down-filter rings past the clip (up to +2 dB, measured); the same curve again at
                 // the base rate catches it. It barely bends anything, so it adds next to no aliasing.
                 let (a, b) = if k > 0 { (lookup(clip, a * 0.25), lookup(clip, b * 0.25)) } else { (a, b) };
+                // Against the slowly moving gain, so the gain's own wobble counts as made here too.
+                self.slow_g += (g - self.slow_g) * self.slow_k;
+                let (a, b) = (self.guarded.run(0, a, x * self.slow_g), self.guarded.run(1, b, y * self.slow_g));
                 x += w * (a - x);
                 y += w * (b - y);
             }
 
-            (*l, *r) = (x, y);
+            (*l, *r) = self.limiter.run(x, y, 1.0 - self.guard.w * (1.0 - self.top));
         }
     }
 }
@@ -627,13 +712,10 @@ impl Dsp {
 // Harmonics at the oversampled rate. Saturators: only the band above the high-pass goes through
 // the curve; the rest comes back clean as x - hp(x), at the same rate, so both line up exactly.
 #[inline]
-fn shape(table: &[f32], hp: &mut Iir, x: f32, drive_in: f32, makeup: f32, sat: bool) -> f32 {
-    if sat {
-        let h = hp.run(x);
-        lookup(table, h / SPAN) + (x - h)
-    } else {
-        lookup(table, x * drive_in) * makeup
-    }
+fn shape(now: &Curve, old: Option<(&Curve, f32)>, hp: &mut Bq64, x: f32) -> f32 {
+    let h = if now.sat || old.is_some_and(|(c, _)| c.sat) { hp.run(x) } else { 0.0 };
+    let f = |c: &Curve| if c.sat { lookup(&c.table, h / SPAN) + (x - h) } else { lookup(&c.table, x * c.drive_in) * c.makeup };
+    match old { None => f(now), Some((c, w)) => { let o = f(c); o + w * (f(now) - o) } }
 }
 
 // Self-checks: cargo test --release. Benchmark: cargo test --release bench -- --ignored --nocapture
@@ -710,7 +792,7 @@ mod tests {
     fn bmode_lifts_what_it_says() {
         let fs = 48000.0;
         let (b, a) = shelf_coefs(fs as f64, 100.0, 9.0);
-        let mut f = Iir::default();
+        let mut f = Bq64::default();
         f.set(b, a);
         let out: Vec<f32> = tone(fs, 100.0, 48000).iter().map(|&v| f.run(v)).collect();
         let g = db(level(&out[24000..], fs, 100.0));
