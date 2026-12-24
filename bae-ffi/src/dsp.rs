@@ -306,6 +306,18 @@ impl Oversampler {
         Oversampler { st: vec![first, rest.clone(), rest.clone(), rest] }
     }
     fn reset(&mut self) { self.st.iter_mut().for_each(Halfband::reset) }
+    // How many samples late low notes come out at 2^k (the filters' delay there), from an impulse. Allocates.
+    fn delay(&self, k: usize) -> f64 {
+        let mut o = self.clone();
+        o.reset();
+        let (mut sum, mut at) = (0.0, 0.0);
+        for n in 0..4096 {
+            let y = o.run([if n == 0 { 1.0 } else { 0.0 }; 2], k, |x| x)[0] as f64;
+            sum += y;
+            at += y * n as f64;
+        }
+        at / sum
+    }
     // One stereo sample up 2^k times, `f` on each, back down.
     #[inline]
     fn run(&mut self, x: St, k: usize, mut f: impl FnMut(St) -> St) -> St {
@@ -518,6 +530,11 @@ pub struct Dsp {
     slow_g: f32,
     slow_k: f32,
     guarded: NoRumble,
+    lag: f64,               // the guard's oversampler is this many samples late: what it's compared with waits as long
+    waits: [[f64; 2]; 64],
+    wait_at: usize,
+    deep: [f64; 2],         // and only its low end counts: a one-pole low-pass
+    deep_k: f64,
     limiter: Limiter,
     top: f32, // the clip guard's ceiling
 }
@@ -539,14 +556,18 @@ impl Dsp {
             gain: 1.0, gain_to: 1.0,
             guard: fade, clip, clip_was: [0.0; 2], gos: Oversampler::new(fs), thr: 1.0, env: 0.0,
             att: 1.0 - (-1.0 / (0.001 * fs)).exp(), rel: 1.0 - (-1.0 / (0.1 * fs)).exp(),
-            held: [0.0; 2], held_for: 0, hold: ((0.0025 * fs) as u32).max(1), slow_g: 1.0, slow_k: 1.0 - (-1.0 / (0.5 * fs)).exp(), guarded: NoRumble::new(fs), limiter: Limiter::new(fs), top: 10f32.powf(GUARD_CEILING_DB / 20.0),
+            held: [0.0; 2], held_for: 0, hold: ((0.0025 * fs) as u32).max(1), slow_g: 1.0, slow_k: 1.0 - (-1.0 / (0.5 * fs)).exp(), guarded: NoRumble::new(fs),
+            lag: 0.0, waits: [[0.0; 2]; 64], wait_at: 0, deep: [0.0; 2], deep_k: 1.0 - (-2.0 * PI * 500.0 / fs as f64).exp(), limiter: Limiter::new(fs), top: 10f32.powf(GUARD_CEILING_DB / 20.0),
         };
+        d.lag = d.gos.delay(d.os);
         d.set(&Settings::default());
         d
     }
 
     // eta-bae change 2: the clip guard's current gain reduction in dB (0 when it isn't acting).
     pub fn guard_db(&self) -> f32 { self.env }
+
+    pub fn os(&self) -> usize { self.os }
 
     pub fn reset(&mut self) {
         let last = self.want.take().or(self.last.take());
@@ -574,6 +595,7 @@ impl Dsp {
             self.os = s.os.min(MAX_OS);
             self.hos.reset();
             self.gos.reset();
+            self.lag = self.gos.delay(self.os); // only ever before it plays: bae_dsp_set keeps os
         }
 
         // B-Mode, shelf or notch (0 dB is the same as off). A lift lowers the level first by as much,
@@ -745,10 +767,16 @@ impl Dsp {
                 }); // the down-filter rings past the clip, up to +2 dB: Limiter takes that
                 // Against the slowly moving gain, so the gain's own wobble counts as made here too.
                 self.slow_g += (g - self.slow_g) * self.slow_k;
-                let (a, b) = {
-                    let (u, v) = ((x * self.slow_g) as f64, (y * self.slow_g) as f64);
-                    ((u + self.guarded.run(0, a as f64 - u) as f64) as f32, (v + self.guarded.run(1, b as f64 - v) as f64) as f32)
+                self.wait_at = (self.wait_at + 1) % 64;
+                self.waits[self.wait_at] = [(x * self.slow_g) as f64, (y * self.slow_g) as f64];
+                let (i, t) = (self.lag as usize, self.lag.fract());
+                let (near, far) = (self.waits[(self.wait_at + 64 - i) % 64], self.waits[(self.wait_at + 63 - i) % 64]);
+                let mut low = |ch: usize, a: f32| {
+                    let d = a as f64 - (near[ch] + t * (far[ch] - near[ch]));
+                    self.deep[ch] += (d - self.deep[ch]) * self.deep_k;
+                    (a as f64 - (self.deep[ch] - self.guarded.run(ch, self.deep[ch]) as f64)) as f32
                 };
+                let (a, b) = (low(0, a), low(1, b));
                 x += w * (a - x);
                 y += w * (b - y);
             }

@@ -24,6 +24,7 @@ void       bae_io_set_on(bae_io *io, int on);               /* the Tone switch: 
 void       bae_io_set_settings(bae_io *io, const bae_settings *s);
 /* For baed's status: settings the callback took, the DSP refused, and that arrived with no build to apply to. */
 void       bae_io_settings_counts(const bae_io *io, uint32_t out[3]);
+uint32_t   bae_io_active_os(const bae_io *io);   /* tests: log2 of the oversampling the running build was made with; 99 without one */
 int        bae_io_faded_out(const bae_io *io);
 void       bae_io_read_stats(bae_io *io, bae_io_stats *out, int reset_max);
 OSStatus   bae_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const AudioBufferList *in, const AudioTimeStamp *in_time,
