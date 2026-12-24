@@ -43,6 +43,8 @@ int main(void)
     assert(!sender_setting("rx_buffer", "0.35") && status_take_rx_buffer() == 350);
     assert(!sender_setting("rx_buffer", "50") && status_take_rx_buffer() == 50000);
     assert(!sender_setting("dsd", "dop") && status_take_dsd() == 2 && status_take_dsd() == -1);
+    assert(sender_setting("autoswitch", "maybe") && sender_setting("autoswitch", "") && status_take_autoswitch() == -1);
+    assert(!sender_setting("autoswitch", "off") && status_take_autoswitch() == 0 && !sender_setting("autoswitch", "on") && status_take_autoswitch() == 1 && status_take_autoswitch() == -1);
     assert(!sender_setting("dsd", "auto") && status_take_dsd() == 0);
     mkdir(STATE_DIR, 0700);
     /* an older file, with values set by hand */
