@@ -98,7 +98,8 @@ int main(void)
     atomic_store(&shm->running, 1);
     io = bae_io_create(1024);
     bae_settings_default(&s);
-    s.harm_kind = BAE_HARM_SAT; s.sat = 2; s.drive_db = 24; s.mix = 1; s.hp_hz = 60;
+    s.sat_on = 1;
+    for (int i = 0; i < 3; i++) { s.band_shape[i] = BAE_SHAPE_ASYM; s.band_drive[i] = 12; }
     bae_io_set_settings(io, &s);
     bae_src_init(shm, io);
     static const struct { const char *name; uint32_t target; int filter; uint32_t proc; } way[] = {
@@ -111,12 +112,12 @@ int main(void)
         bae_src_set_target(way[k].target); bae_src_set_filter(way[k].filter); bae_src_set_processing(way[k].proc);
         thump = 0;
         double dc = play(shm, 2000);
-        printf("Asymmetric +24 dB, %-26s out %7u: DC %6.1f dBFS, below 5 Hz while changing %6.1f, largest step %.3f\n", way[k].name, wire, db(dc), db(thump), step);
+        printf("Asymmetric +12 dB, %-26s out %7u: DC %6.1f dBFS, below 5 Hz while changing %6.1f, largest step %.3f\n", way[k].name, wire, db(dc), db(thump), step);
         if (!k) own = step;
         bad += db(dc) > -55 || db(thump) > -20 || step > 1.6 * own;
     }
-    /* without Harmonics, whose own steps would hide a jump */
-    s.harm_kind = BAE_HARM_OFF;
+    /* without the Saturator, whose own steps would hide a jump */
+    s.sat_on = 0;
     bae_io_set_settings(io, &s);
     play(shm, 1000);
     play(shm, 1000);

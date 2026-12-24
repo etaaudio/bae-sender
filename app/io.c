@@ -302,7 +302,7 @@ void bae_harmonics_percent(const bae_settings *s, float out[5])
     for (int k = 0; k < 5; k++) out[k] = 0;
     if (!s || s->harm_kind == BAE_HARM_OFF) return;
     bae_settings h = *s;
-    h.bmode = 0; h.feed = BAE_FEED_OFF; h.guard = 0;   /* Harmonics alone */
+    h.bmode = 0; h.feed = BAE_FEED_OFF; h.guard = 0; h.sat_on = 0;   /* Harmonics alone */
     enum { FS = 48000, N = 9600, SKIP = 2400 };
     Dsp *d = bae_dsp_new(FS, &h);
     if (!d) return;

@@ -7,34 +7,36 @@ Measured offline on the effects' own code, in dBFS (0 is full scale); nothing he
 ## Safe for amps
 
 The signals have nothing below 20 Hz: 50 Hz; 60 + 67 Hz; a lopsided 100 Hz pulse; 1000 + 1007 Hz. Every style ran at
-full drive (saturators +24 dB, tubes +5 dB), and with less drive, less mix, B-Mode, crossfeed and the high-pass at its ends.
-The table has the worst of all of them.
+full drive (+12 dB): Harmonics with each tube, the Saturator with one shape in all three bands, and both at once. Each also
+with less drive, less mix, B-Mode, crossfeed, the gain limit, the stages in reverse order, and the crossovers and mid/side
+at their ends. The table has the worst of all of them.
 
 | Style, full drive | DC | below 20 Hz | DC, gain +20 dB | below 20 Hz, gain +20 dB |
 |---|---|---|---|---|
-| Off | -183 | -127 | -76 | -63 |
-| 300B | -183 | -59 | -65 | -55 |
-| 845 | -179 | -60 | -67 | -56 |
-| 6SN7 | -178 | -52 | -62 | -48 |
-| 12AU7 | -178 | -51 | -62 | -48 |
-| Tape | -175 | -87 | -72 | -59 |
-| Vinyl | -181 | -62 | -69 | -58 |
-| Custom | -180 | -42 | -58 | -40 |
-| Soft | -103 | -73 | -72 | -61 |
-| Hard | -103 | -69 | -72 | -60 |
-| Asymmetric | -102 | -53 | -71 | -42 |
-| Gentle | -103 | -71 | -72 | -60 |
+| Off | -185 | -131 | -76 | -63 |
+| 300B | -183 | -83 | -60 | -54 |
+| 845 | -172 | -63 | -61 | -53 |
+| 6SN7 | -177 | -66 | -60 | -52 |
+| 12AU7 | -173 | -63 | -59 | -51 |
+| Tape | -178 | -84 | -59 | -53 |
+| Vinyl | -185 | -71 | -60 | -54 |
+| Soft | -178 | -98 | -76 | -51 |
+| Hard | -181 | -86 | -72 | -50 |
+| Asymmetric | -173 | -49 | -71 | -44 |
+| Gentle | -178 | -94 | -76 | -51 |
+| 845 bands | -175 | -58 | -59 | -52 |
+| 845 + Asym. | -175 | -53 | -59 | -46 |
 
 At higher processing rates, with B-Mode on:
 
 | Style | DC | below 20 Hz |
 |---|---|---|
-| Soft with B-Mode, processed at 192 kHz | -214 | -85 |
-| 300B with B-Mode, processed at 192 kHz | -186 | -84 |
-| Soft with B-Mode, processed at 768 kHz | -218 | -85 |
-| 300B with B-Mode, processed at 768 kHz | -215 | -84 |
-| Soft with B-Mode, processed at 1536 kHz | -209 | -85 |
-| 300B with B-Mode, processed at 1536 kHz | -214 | -84 |
+| 300B with B-Mode, processed at 192 kHz | -205 | -72 |
+| Soft with B-Mode, processed at 192 kHz | -207 | -148 |
+| 300B with B-Mode, processed at 768 kHz | -199 | -72 |
+| Soft with B-Mode, processed at 768 kHz | -223 | -148 |
+| 300B with B-Mode, processed at 1536 kHz | -208 | -72 |
+| Soft with B-Mode, processed at 1536 kHz | -222 | -148 |
 
 **Limits, any setting:** DC -55, anything below 20 Hz -40, nothing over full scale. On an amp that swings 40 V
 (100 W into 8 ohms), -55 dBFS is 0.07 V.
@@ -42,8 +44,8 @@ At higher processing rates, with B-Mode on:
 **Before, up to 0.3.1:** the same test gave DC at +9 for Asymmetric, +7 for Soft, -7 for the 845 and -1 for Custom (gain +20 dB, clip
 guard off; measured before the conversion to the DAC's format, which cuts at 0). A plain 50 Hz tone through Asymmetric at full drive had DC at -18.
 
-**What does it:** after Harmonics everything below 20 Hz is taken out, the music's own too, while a style is on; bass above it
-keeps its level (0.2 dB down at 30 Hz, nothing from 50 Hz up). What the clip guard adds down there is taken out as well.
+**What does it:** after Harmonics, and after the Saturator, everything below 20 Hz is taken out, the music's own too, while
+one is on; bass above it keeps its level (within 0.3 dB from 30 Hz up). What the clip guard adds down there is taken out as well.
 A last limiter keeps peaks at full scale, also with the clip guard off, where they used to
 be cut flat.
 
@@ -62,22 +64,24 @@ changed how loud bass is, more with more drive. The largest changes, against no 
 0.3.2 was also 0.3 dB louder at every note with the clip guard on. With nothing to bend, the level is now within 0.01 dB
 from 50 Hz to 18 kHz at every oversampling.
 
-**Changes while playing:** every style to every other, drive, mix, gain, B-Mode, crossfeed and the guard leave less than
+**Changes while playing:** every style to every other, drive, mix, a band's shape, the crossovers, gain, B-Mode, crossfeed and the guard leave less than
 -20 dBFS below 5 Hz, and no step larger than 3 times a 50 Hz tone's own. Before, 84 of these changes jumped, the worst by
 47 times. When sound stops, what the effects still hold is gone within half a second, and not-a-number, infinite or absurdly loud input never reaches the output.
 
-**Changing the oversampling while playing** (`tests/test_switch.c`): up to 0.3.2 the filters were emptied in the middle of
+**Changing the oversampling, the stages' order or mid/side while playing** (`tests/test_switch.c`): up to 0.3.2 the filters were emptied in the middle of
 the sound, before the fade to the new setting began. The sound jumped by 0.45 to 1.18, where full scale is 1: ten to
 hundreds of times its own steps, with every style and with the peak guard alone. Now the old setting plays on until
-the new one has faded in, and the largest step is the sound's own. Every setting to every other, 12 styles, 5 rates.
+the new one has faded in, and the largest step is the sound's own. The same way for the order and mid/side. Every oversampling to
+every other, 12 styles, 5 rates.
 
-**Too much for the Mac:** oversampling is held to what fits twice in half a core of an M1 (a switch runs two at once): 16x
-up to 192 kHz, 8x at 384, 2x at 768, none above. If sound still can't be worked out in time, it fades to silence for
+**Too much for the Mac:** with Harmonics, the Saturator and everything else on, the effects take up to 30% of one core of
+an M1, twice that for a moment during a switch. For that, oversampling is held to 16x up to 96 kHz, 8x at 192, 4x at 384 and
+none at 768 or above. If sound still can't be worked out in time, it fades to silence for
 5 seconds and tries again.
 
-**The whole path, with the upsamplers** (`tests/test_amp.c`): bass and a 1 kHz tone through Asymmetric at full drive, to
+**The whole path, with the upsamplers** (`tests/test_amp.c`): bass and a 1 kHz tone through Asymmetric in every band at full drive, to
 48 and 192 kHz with each filter, processed at up to 768 kHz, and as DSD64 and DSD256. 0.3.1 sent DC at -17 dBFS with
-every one of them; now it's -104 or lower. Changing between them, a late source or another source rate leaves less than
+every one of them; now it's -117 or lower. Changing between them, a late source or another source rate leaves less than
 -28 dBFS below 5 Hz and no jump: every cut is a 4 ms fade, a stream fades out before its format changes, and while
 the effects are built for a new rate it's silent (before, the plain sound played, at full level whatever the gain).
 0.3.3 still cut to silence at once, a step of 0.30 in the test's signal, when the source's rate rose past the rate being sent
@@ -86,54 +90,66 @@ the effects are built for a new rate it's silent (before, the plain sound played
 **The amp:** one amp rebooted to protect itself with Asymmetric and the upsamplers on, when some of the oversampling
 settings were chosen. The jump above is the likely cause, with the DC. Neither was measured on the amp.
 
-## Saturators: as loud at any Drive
+## The same sound as BAE for Chrome 5.3
+
+22 preset links, old and new, went through both: Chrome's own `page.js`, offline in Chrome, and BAE Sender, at 48 kHz, on 50, 400
+and 3000 Hz at once, different left and right. Both read every link the same. Every tone above -60 dBFS:
+
+| | Largest difference |
+|---|---|
+| 20 of 22 presets: each tube, the Saturator's bands, crossovers, mid and side, any order, gain limit, links from older versions | 0.13 dB |
+| Harmonics and the Saturator both on: tones either adds, at -50 dBFS or lower | 2.9 dB |
+
+The second is on purpose: BAE Sender takes out rumble below 20 Hz more steeply, since it can add 20 dB of gain after it. That turns the bass's phase
+a little before the Saturator. With Chrome's filter it was 0.03 dB. `make check` compares six of the links (`sounds_like_chrome`).
+The peak guard differs by design: Chrome's is the browser's compressor.
+
+**What BAE for Chrome has and BAE Sender doesn't:** Convolution, for now. Codec choice, speed and pitch, true volume, the audio path and the
+display on the player are about web players; BAE Sender gets the sound after them.
+
+## Saturator: as loud at any Drive
 
 Soft, Hard, Asymmetric and Gentle keep the clean sound's loudness whatever the Drive and Mix. It's a fixed level for each
-curve, not a compressor: worked out from the curve so that noise at -16 dBFS RMS (music mastered to a usual -14, without
-the bass that stays clean) comes out as strong as it went in. BAE for Chrome uses the same maths. The table: how much louder
-than the clean sound, in dB, weighted as the ear hears it (ITU-R BS.1770), pink noise, high-pass at 150 Hz.
+curve, not a compressor: worked out from the curve so that noise at -16 dBFS RMS comes out as strong as it went in. BAE for
+Chrome uses the same maths. The table: how much louder than the clean sound, in dB, weighted as the ear hears it (ITU-R
+BS.1770), pink noise, the same shape in all three bands.
 
 | Drive | Mix | quiet, -24 dBFS | usual, -14 | loud, -8 | highest peak |
 |---|---|---|---|---|---|
-| Soft +0 dB | 100% | +0.1 | -0.0 | -2.3 | -0.3 |
-| Soft +6 dB | 100% | +0.6 | +0.0 | -2.3 | -0.3 |
-| Soft +12 dB | 100% | +1.7 | +0.1 | -2.8 | -0.3 |
-| Soft +24 dB | 100% | +6.2 | +0.3 | -3.8 | -0.3 |
-| Hard +0 dB | 100% | -0.0 | -0.0 | -2.6 | -0.3 |
-| Hard +6 dB | 100% | -0.0 | -0.0 | -2.2 | -0.3 |
-| Hard +12 dB | 100% | +0.8 | +0.1 | -3.0 | -0.3 |
-| Hard +24 dB | 100% | +6.9 | +0.3 | -4.0 | -0.3 |
-| Asymmetric +0 dB | 100% | +0.1 | -0.0 | -2.7 | -0.3 |
-| Asymmetric +6 dB | 100% | +0.3 | +0.0 | -2.5 | -0.3 |
-| Asymmetric +12 dB | 100% | +1.3 | +0.1 | -2.7 | -0.3 |
-| Asymmetric +24 dB | 100% | +5.9 | +0.3 | -3.8 | -0.3 |
-| Gentle +0 dB | 100% | +0.1 | -0.0 | -2.4 | -0.3 |
-| Gentle +6 dB | 100% | +0.3 | +0.0 | -2.2 | -0.3 |
-| Gentle +12 dB | 100% | +1.2 | +0.1 | -2.8 | -0.3 |
-| Gentle +24 dB | 100% | +6.5 | +0.3 | -3.9 | -0.3 |
+| Soft +0 dB | 100% | +0.2 | +0.0 | -2.7 | -0.3 |
+| Soft +6 dB | 100% | +0.7 | +0.2 | -2.5 | -0.3 |
+| Soft +12 dB | 100% | +2.0 | +0.5 | -2.3 | -0.3 |
+| Hard +0 dB | 100% | -0.0 | -0.0 | -2.8 | -0.3 |
+| Hard +6 dB | 100% | -0.0 | -0.0 | -2.5 | -0.3 |
+| Hard +12 dB | 100% | +0.9 | +0.4 | -2.1 | -0.3 |
+| Asymmetric +0 dB | 100% | +0.1 | +0.0 | -2.7 | -0.3 |
+| Asymmetric +6 dB | 100% | +0.4 | +0.1 | -2.6 | -0.3 |
+| Asymmetric +12 dB | 100% | +1.5 | +0.5 | -2.4 | -0.3 |
+| Gentle +0 dB | 100% | +0.1 | +0.0 | -2.7 | -0.3 |
+| Gentle +6 dB | 100% | +0.3 | +0.1 | -2.5 | -0.3 |
+| Gentle +12 dB | 100% | +1.4 | +0.4 | -2.2 | -0.3 |
 
-At the usual level it holds within 0.3 dB (limit in the test: 0.5). Quiet music still comes up at high Drive, and
-loud music is held back, at 0 dB of Drive by about 2.5 dB: the limiter keeps the peaks under full scale. A saturator
+At the usual level it holds within 0.6 dB (the test's limit). Quiet music still comes up at high Drive, and
+loud music is held back by 2 to 3 dB: the limiter keeps the peaks under full scale. A saturator
 evens out loud and quiet; only a compressor that follows the music could undo that.
 
 ## Aliasing
 
 Harmonics above half the sample rate fold back as tones that aren't in the music. Each number is the loudest such tone
-between 20 Hz and 20 kHz, from tones at 3, 5, 7, 10, 15 and 19 kHz at 90% of full scale and full drive (Custom with
-every bar at -20 dB). Anything within 100 Hz of a true harmonic isn't counted: there it's the clip guard's level moving.
+between 20 Hz and 20 kHz, from tones at 3, 5, 7, 10, 15 and 19 kHz at 90% of full scale and full drive. Anything within 100 Hz of a true harmonic isn't counted: there it's the clip guard's level moving.
 
-**Limits, with oversampling on Auto:** -57 at +24 dB of drive; -70 for the tubes, and for the saturators at +12 dB.
+**Limit, with oversampling on Auto:** -70 for every style.
 
-| Rate | Oversampling | 300B | 845 | 6SN7 | 12AU7 | Tape | Vinyl | Custom | Soft | Hard | Asymmetric | Gentle |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 44.1 kHz | 8x (Auto) | -89 | -88 | -88 | -88 | -131 | -84 | -79 | -62 | -60 | -63 | -61 |
-| 48 kHz | 8x (Auto) | -94 | -93 | -93 | -93 | -133 | -92 | -76 | -62 | -58 | -63 | -59 |
-| 96 kHz | 4x (Auto) | -94 | -93 | -93 | -93 | -144 | -92 | -76 | -62 | -59 | -63 | -60 |
-| 192 kHz | 2x (Auto) | -94 | -93 | -93 | -93 | -172 | -92 | -76 | -64 | -62 | -67 | -63 |
-| 384 kHz | 1x (Auto) | -94 | -93 | -93 | -93 | -171 | -92 | -76 | -60 | -58 | -62 | -59 |
-| 768 kHz | 1x (Auto) | -117 | -117 | -116 | -116 | -179 | -113 | -118 | -80 | -76 | -93 | -77 |
+| Rate | Oversampling | 300B | 845 | 6SN7 | 12AU7 | Tape | Vinyl | Soft | Hard | Asymmetric | Gentle | 845 bands | 845 + Asym. |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 44.1 kHz | 8x (Auto) | -88 | -84 | -84 | -83 | -92 | -84 | -107 | -79 | -120 | -105 | -84 | -82 |
+| 48 kHz | 8x (Auto) | -92 | -94 | -93 | -91 | -92 | -93 | -112 | -82 | -122 | -92 | -94 | -81 |
+| 96 kHz | 4x (Auto) | -92 | -94 | -93 | -91 | -92 | -93 | -112 | -82 | -122 | -92 | -94 | -89 |
+| 192 kHz | 2x (Auto) | -92 | -94 | -93 | -91 | -92 | -93 | -112 | -82 | -122 | -92 | -94 | -89 |
+| 384 kHz | 1x (Auto) | -92 | -94 | -93 | -91 | -92 | -93 | -112 | -82 | -122 | -92 | -94 | -84 |
+| 768 kHz | 1x (Auto) | -107 | -110 | -108 | -106 | -109 | -116 | -170 | -98 | -171 | -135 | -110 | -100 |
 
-Before, up to 0.3.1:
+Before, up to 0.3.1 (tubes at +5 dB, saturators at +24):
 
 | Rate | Oversampling | 300B | 845 | 6SN7 | 12AU7 | Tape | Vinyl | Custom | Soft | Hard | Asymmetric | Gentle |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|
@@ -145,33 +161,32 @@ Before, up to 0.3.1:
 | 768 kHz | 1x (Auto) | -85 | -85 | -84 | -84 | -158 | -82 | -64 | -51 | -51 | -53 | -55 |
 
 - Clip guard alone, gain +20 dB, 48 kHz: -95 dBFS (before: -38)
-- Hard at +12 dB, 48 kHz, Auto: -75 dBFS (before: -34, at 4x)
 
 **What does it:** Auto oversamples twice as much; each curve is averaged between samples instead of read at each; the clip
 guard no longer clips a second time without oversampling, and holds peaks for a moment instead of following single samples.
 
 **Still poor:** picking less oversampling than Auto by hand. All of it:
 
-| Rate | Oversampling | 300B | 845 | 6SN7 | 12AU7 | Tape | Vinyl | Custom | Soft | Hard | Asymmetric | Gentle |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 44.1 kHz | 1x | -35 | -32 | -37 | -38 | -37 | -34 | -34 | -14 | -14 | -15 | -14 |
-| 44.1 kHz | 2x | -47 | -50 | -52 | -52 | -60 | -47 | -48 | -30 | -30 | -31 | -30 |
-| 44.1 kHz | 4x | -66 | -69 | -68 | -68 | -113 | -69 | -58 | -45 | -44 | -46 | -44 |
-| 44.1 kHz | 16x | -115 | -115 | -115 | -115 | -131 | -113 | -104 | -77 | -77 | -79 | -77 |
-| 48 kHz | 1x | -35 | -33 | -37 | -38 | -37 | -34 | -34 | -15 | -15 | -16 | -15 |
-| 48 kHz | 2x | -52 | -52 | -54 | -54 | -63 | -51 | -52 | -36 | -35 | -36 | -36 |
-| 48 kHz | 4x | -68 | -65 | -66 | -66 | -127 | -62 | -56 | -44 | -43 | -44 | -43 |
-| 48 kHz | 16x | -117 | -117 | -116 | -116 | -132 | -113 | -118 | -74 | -74 | -74 | -74 |
-| 96 kHz | 1x | -53 | -52 | -54 | -54 | -63 | -50 | -52 | -36 | -35 | -37 | -35 |
-| 96 kHz | 2x | -68 | -65 | -66 | -66 | -127 | -62 | -56 | -44 | -43 | -44 | -43 |
-| 96 kHz | 8x | -117 | -117 | -116 | -116 | -143 | -113 | -118 | -84 | -84 | -91 | -84 |
-| 96 kHz | 16x | -131 | -131 | -133 | -133 | -143 | -129 | -120 | -84 | -84 | -92 | -84 |
-| 192 kHz | 1x | -68 | -65 | -66 | -66 | -127 | -62 | -56 | -43 | -42 | -44 | -43 |
-| 192 kHz | 4x | -117 | -117 | -116 | -116 | -173 | -113 | -118 | -84 | -85 | -88 | -92 |
-| 192 kHz | 8x | -142 | -143 | -143 | -143 | -173 | -140 | -120 | -93 | -92 | -111 | -92 |
-| 384 kHz | 2x | -117 | -117 | -116 | -116 | -178 | -113 | -118 | -79 | -77 | -86 | -80 |
-| 384 kHz | 4x | -153 | -153 | -152 | -152 | -178 | -151 | -120 | -114 | -92 | -113 | -113 |
-| 768 kHz | 2x | -158 | -159 | -156 | -156 | -181 | -161 | -120 | -100 | -92 | -101 | -100 |
+| Rate | Oversampling | 300B | 845 | 6SN7 | 12AU7 | Tape | Vinyl | Soft | Hard | Asymmetric | Gentle | 845 bands | 845 + Asym. |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| 44.1 kHz | 1x | -28 | -28 | -29 | -29 | -29 | -28 | -28 | -26 | -28 | -27 | -28 | -23 |
+| 44.1 kHz | 2x | -41 | -41 | -42 | -42 | -43 | -41 | -42 | -40 | -42 | -40 | -41 | -41 |
+| 44.1 kHz | 4x | -66 | -68 | -62 | -61 | -76 | -66 | -75 | -67 | -67 | -68 | -68 | -69 |
+| 44.1 kHz | 16x | -110 | -107 | -101 | -99 | -110 | -111 | -122 | -107 | -122 | -121 | -107 | -82 |
+| 48 kHz | 1x | -26 | -26 | -27 | -27 | -28 | -26 | -27 | -25 | -27 | -26 | -26 | -23 |
+| 48 kHz | 2x | -46 | -46 | -46 | -46 | -47 | -46 | -47 | -46 | -47 | -45 | -46 | -48 |
+| 48 kHz | 4x | -74 | -80 | -75 | -76 | -85 | -78 | -68 | -71 | -73 | -84 | -81 | -80 |
+| 48 kHz | 16x | -107 | -110 | -108 | -106 | -109 | -116 | -126 | -98 | -126 | -125 | -110 | -81 |
+| 96 kHz | 1x | -46 | -46 | -46 | -46 | -47 | -46 | -47 | -46 | -47 | -45 | -46 | -41 |
+| 96 kHz | 2x | -74 | -80 | -75 | -76 | -85 | -78 | -68 | -71 | -73 | -84 | -81 | -75 |
+| 96 kHz | 8x | -107 | -110 | -108 | -106 | -109 | -116 | -128 | -98 | -128 | -127 | -110 | -111 |
+| 96 kHz | 16x | -126 | -126 | -123 | -122 | -127 | -126 | -126 | -125 | -127 | -125 | -126 | -124 |
+| 192 kHz | 1x | -74 | -80 | -75 | -76 | -85 | -78 | -68 | -71 | -73 | -84 | -81 | -66 |
+| 192 kHz | 4x | -107 | -110 | -108 | -106 | -109 | -116 | -146 | -98 | -146 | -135 | -110 | -104 |
+| 192 kHz | 8x | -130 | -129 | -123 | -122 | -137 | -134 | -145 | -129 | -143 | -145 | -129 | -127 |
+| 384 kHz | 2x | -107 | -110 | -108 | -106 | -109 | -116 | -167 | -98 | -169 | -135 | -110 | -108 |
+| 384 kHz | 4x | -130 | -129 | -123 | -122 | -137 | -134 | -171 | -129 | -169 | -146 | -129 | -127 |
+| 768 kHz | 2x | -130 | -129 | -123 | -122 | -137 | -134 | -175 | -129 | -180 | -146 | -129 | -121 |
 
 After the effects, changing to the DAC's rate adds images at -91 or lower (`tests/test_resample.c`).
 
