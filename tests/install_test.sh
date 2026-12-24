@@ -14,6 +14,7 @@ LOG=/Library/Logs/BAE/baed.log
 [ -e "$SUPPORT" ] && [ -z "${CI:-}" ] && { echo "BAE is installed here; this test would remove it (CI=1 to go ahead)"; exit 1; }
 cd "$(dirname "$0")/.." || exit 1
 fails=0
+T_HOSTS=$(mktemp)
 ok()   { echo "ok: $1"; }
 fail() { echo "FAIL: $1"; fails=$((fails + 1)); }
 wait_for() {   # wait_for <seconds> <command...>: true once the command succeeds
@@ -29,6 +30,8 @@ for f in "$SUPPORT/baed" "$DRIVER/Contents/MacOS/BAE"; do
     a=$(lipo -archs "$f" 2>/dev/null)
     if [ "$a" = arm64 ]; then ok "$f is arm64"; else fail "$f is '$a'"; fi
 done
+own() { stat -f %Su:%Sp "$1"; }
+if [ "$(own "$SUPPORT")" = root:drwxr-xr-x ] && [ "$(own "$SUPPORT/uninstall.sh")" = root:-rwxr-xr-x ] && [ "$(own "$SUPPORT/data")" = nobody:drwxr-xr-x ]; then ok "only data/ is nobody's"; else fail "owners: $(ls -la "$SUPPORT")"; fi
 if wait_for 20 grep -q "baed: running" "$LOG"; then ok "baed runs"
 else fail "baed didn't start within 20 s"; launchctl print system/com.etaaudio.baed | head -20; tail -20 "$LOG"; fi
 # ponytail: no DEVICE_ID or sender check: a fresh install waits for BAE Player to choose the network.
@@ -42,7 +45,11 @@ if system_profiler SPAudioDataType 2>/dev/null | grep -q "BAE:"; then ok "BAE is
 if [ $# -gt 0 ]; then
     app="/Applications/BAE Player.app" old=$(pgrep -x baed) mark="0083;00000000;Safari;"
     for f in "$app" "$SUPPORT/baed" /Library/LaunchDaemons/com.etaaudio.baed.plist "$DRIVER"; do xattr -wr com.apple.quarantine "$mark" "$f"; done
+    # as 1.1.0 left it: everything nobody's, the saved files beside the program
+    rm -rf "$SUPPORT/data"; echo 0123456789abcdef > "$SUPPORT/device_id"; chmod 600 "$SUPPORT/device_id"; chown nobody "$SUPPORT" "$SUPPORT/device_id"
+    ln -s /etc/master.passwd "$SUPPORT/ir"; cp -p /etc/hosts "$T_HOSTS"; ln -s "$T_HOSTS" "$SUPPORT/state"
     if sh "$app/Contents/Resources/Install/install.sh" "$app/Contents/Resources/Install"; then ok "updated from a marked copy"; else fail "update from a marked copy"; fi
+    if [ "$(cat "$SUPPORT/data/device_id")" = 0123456789abcdef ] && [ "$(own "$SUPPORT/data/device_id")" = nobody:-rw------- ] && [ "$(own "$SUPPORT")" = root:drwxr-xr-x ] && [ ! -e "$SUPPORT/data/ir" ] && [ "$(own "$T_HOSTS")" = root:-rw-r--r-- ]; then ok "the pairing came along, links gave nothing"; else fail "after 1.1.0: $(ls -la "$SUPPORT" "$SUPPORT/data")"; fi
     if wait_for 20 pgrep -x baed && [ "$(pgrep -x baed)" != "$old" ]; then ok "the new baed runs"; else fail "no new baed after an update from a marked copy"; fi
 fi
 
