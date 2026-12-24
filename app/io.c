@@ -15,7 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-struct bae_build { Dsp *dsp; float fs; };
+struct bae_build { Dsp *dsp; float fs; uint32_t tail; };   /* tail: how long Convolution sounds on */
 
 struct bae_io {
     uint32_t max;
@@ -85,13 +85,13 @@ void bae_io_destroy(bae_io *io)
     free(io);
 }
 
-bae_build *bae_build_new(float fs, const bae_settings *s)
+bae_build *bae_build_new(float fs, const bae_settings *s, const bae_ir *ir)
 {
-    Dsp *d = bae_dsp_new(fs, s);
+    Dsp *d = bae_dsp_new_ir(fs, s, ir);
     if (!d) return NULL;
     bae_build *b = malloc(sizeof *b);
     if (!b) { bae_dsp_free(d); return NULL; }
-    *b = (bae_build){ d, fs };
+    *b = (bae_build){ d, fs, bae_dsp_tail(d) };
     return b;
 }
 
@@ -202,8 +202,8 @@ static void chunk(bae_io *io, const float *in, float *out, uint32_t n, uint32_t 
     float target = atomic_load_explicit(&io->on, memory_order_relaxed) && io->active ? 1.0f : 0.0f;
     float step = 1.0f / (0.02f * (float)fs);
     int silent_in = peak == 0.0f;
-    io->silent = silent_in ? io->silent + n : 0;
-    int zeros = io->silent >= fs / 2;   /* 0.5 s of exact silence in: exact silence out. The effects' tails are over by then (safety.rs) */
+    io->silent = !silent_in ? 0 : io->silent < 1u << 30 ? io->silent + n : io->silent;
+    int zeros = io->silent >= fs / 2 + (io->active ? io->active->tail : 0);   /* 0.5 s of exact silence in: exact silence out. The effects' tails are over by then (safety.rs), Convolution's after its own */
     for (uint32_t i = 0; i < n; i++) {
         io->g += io->g < target ? fminf(step, target - io->g) : -fminf(step, io->g - target);
         float l = io->dl[i], r = io->dr[i];

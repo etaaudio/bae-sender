@@ -34,6 +34,8 @@
 #endif
 #define STATE_FILE STATE_DIR "/state"
 #define DEVICE_ID  STATE_DIR "/device_id"
+#define IR_FILE    STATE_DIR "/ir"   /* Convolution's response: its name in IR_NAME bytes, then the WAV as it came */
+#define IR_NAME    256
 #define CHUNK      1024   /* largest block the sender hands the effects (source_bae.c) */
 
 /* What baed keeps between runs. */
@@ -48,6 +50,12 @@ typedef struct {
 } state;
 _Static_assert((offsetof(state, proc) + 1) % _Alignof(state) != 0, "sender_mode sits in what was padding: the file's size is unchanged");
 static state st;
+
+/* The same in 0.4.0, from before Convolution: bae_settings was 316 bytes. */
+typedef struct {
+    uint8_t s[316];
+    uint8_t rest[sizeof(state) - offsetof(state, tone)];
+} state_v3;
 
 /* The same, up to 0.3.5: bae_settings was 272 bytes. */
 typedef struct {
@@ -71,6 +79,9 @@ static size_t shm_size;
 static bae_io *io;
 static uint32_t built_rate;
 static bae_settings built;   /* what the running build was made with */
+static bae_ir *ir;            /* Convolution's response, or NULL */
+static uint32_t ir_count, built_ir;   /* another one each time; the running build's */
+static char ir_name[IR_NAME], ir_info[128];
 static int attaches;
 static uint32_t settings_rx;   /* settings messages from BAE Player */
 static dispatch_queue_t mq;   /* everything but the sender's thread and the effects */
@@ -105,6 +116,9 @@ static void load(void)
      * places, so it's left alone and baed starts from its defaults. */
     if (got == sizeof(state)) {   /* this version's */
         memcpy(&st, buf, sizeof st);
+    } else if (got == sizeof(state_v3)) {   /* 0.4.0's: Convolution starts at its defaults */
+        memcpy(&st.s, buf, 316);
+        memcpy(&st.tone, buf + 316, sizeof(state_v3) - 316);
     } else if (got == sizeof(state_v2)) {
         /* 0.3.5's: a saturator moves out of Harmonics, custom harmonics go, drive ends at +12 dB */
         memcpy(&st.s, buf, 272);
@@ -130,6 +144,57 @@ static void load(void)
     st.iface[sizeof st.iface - 1] = 0;
 }
 
+/* The response's name for the status JSON: text, without control characters, quotes or backslashes. */
+static void set_ir_name(const char *name)
+{
+    char b[IR_NAME];
+    snprintf(b, sizeof b, "%s", name ? name : "");
+    for (char *c = b; *c; c++) if ((unsigned char)*c < 0x20 || *c == 0x7f || *c == '"' || *c == '\\') *c = '_';
+    size_t n = strlen(b);   /* a cut in the middle of a character: without it */
+    CFStringRef s;
+    while (!(s = CFStringCreateWithBytes(NULL, (const uint8_t *)b, (CFIndex)n, kCFStringEncodingUTF8, false)) && n && strlen(name) >= sizeof b && n > sizeof b - 5) n--;
+    if (s) { CFRelease(s); b[n] = 0; }
+    snprintf(ir_name, sizeof ir_name, "%s", s && n ? b : "response.wav");
+}
+
+/* Takes a WAV as Convolution's response, or none (n 0). A file that can't be used changes nothing: why, in err. */
+static bool take_ir(const char *name, const uint8_t *wav, size_t n, char *err, size_t err_len)
+{
+    bae_ir *new = NULL;
+    if (n && !(new = bae_ir_parse(wav, n, err, err_len))) return false;
+    bae_ir_free(ir);
+    ir = new;
+    ir_count++;
+    ir_name[0] = ir_info[0] = 0;
+    if (ir) { set_ir_name(name); bae_ir_info(ir, ir_info, sizeof ir_info); }
+    return true;
+}
+
+static void save_ir(const uint8_t *wav, size_t n)
+{
+    if (!n) { remove(IR_FILE); return; }
+    FILE *f = fopen(IR_FILE ".tmp", "wb");
+    if (!f) { perror(IR_FILE); return; }
+    char name[IR_NAME] = { 0 };
+    snprintf(name, sizeof name, "%s", ir_name);
+    int ok = fwrite(name, sizeof name, 1, f) == 1 && fwrite(wav, n, 1, f) == 1;
+    if (fclose(f) || !ok || rename(IR_FILE ".tmp", IR_FILE)) { perror(IR_FILE); remove(IR_FILE ".tmp"); }
+}
+
+static void load_ir(void)
+{
+    FILE *f = fopen(IR_FILE, "rb");
+    if (!f) return;
+    size_t max = IR_NAME + BAE_IR_MAX_BYTES + 1, n = 0;
+    uint8_t *b = malloc(max);
+    if (b) n = fread(b, 1, max, f);
+    fclose(f);
+    char err[200] = "it's too short";
+    if (n > IR_NAME) b[IR_NAME - 1] = 0;
+    if (n <= IR_NAME || !take_ir((char *)b, b + IR_NAME, n - IR_NAME, err, sizeof err)) fprintf(stderr, "baed: " IR_FILE " can't be used: %s\n", err);
+    free(b);
+}
+
 /* A new build for the rate the effects run at (the driver's, times the output factor), or for a
  * setting that needs one. */
 static void rebuild_if_needed(void)
@@ -137,18 +202,19 @@ static void rebuild_if_needed(void)
     uint32_t r = bae_src_out_rate();
     if (!r) r = atomic_load(&shm->rate);
     if (!r) r = 48000;
-    if (r == built_rate && !bae_needs_build(&built, &st.s)) return;
+    if (r == built_rate && !bae_needs_build(&built, &st.s) && !(st.s.conv_on && built_ir != ir_count)) return;
     bae_io_set_rate(io, r);
-    bae_build *b = bae_build_new((float)r, &st.s);
+    bae_build *b = bae_build_new((float)r, &st.s, ir);
     if (!b) {   /* without a build it's silent (io.c): plain sound until good settings come */
         fprintf(stderr, "baed: settings rejected; defaults until new ones come\n");
         bae_settings d;
         bae_settings_default(&d);
-        if (!(b = bae_build_new((float)r, &d))) return;
+        if (!(b = bae_build_new((float)r, &d, NULL))) return;
     }
     if ((b = bae_io_publish(io, b))) bae_build_free(b);
     built_rate = r;
     built = st.s;
+    built_ir = ir_count;
 }
 
 static void start_on(const char *i)
@@ -307,9 +373,9 @@ static char *status_json(void)
     uint32_t sc[3];
     bae_io_settings_counts(io, sc);
     char *j = NULL;
-    asprintf(&j, "{\"attached\":%s,\"rate\":%u,\"out_rate\":%u,\"stage_rate\":%u,\"proc\":%u,\"target\":%u,\"dac_rates\":%s,\"dsd\":[%u,%u,%u,%u,%u],\"out_kind\":%u,\"out_dsd\":%u,\"running\":%s,\"tone\":%s,\"cpu\":%.2f,\"guard_db\":%.2f,\"settings\":[%u,%u,%u,%u],\"iface\":\"%s\",\"active_iface\":\"%s\",\"sender\":%s,\"peers\":%s}",
+    asprintf(&j, "{\"attached\":%s,\"rate\":%u,\"out_rate\":%u,\"stage_rate\":%u,\"proc\":%u,\"target\":%u,\"dac_rates\":%s,\"dsd\":[%u,%u,%u,%u,%u],\"out_kind\":%u,\"out_dsd\":%u,\"running\":%s,\"tone\":%s,\"cpu\":%.2f,\"guard_db\":%.2f,\"settings\":[%u,%u,%u,%u],\"ir\":\"%s\",\"ir_info\":\"%s\",\"iface\":\"%s\",\"active_iface\":\"%s\",\"sender\":%s,\"peers\":%s}",
              attaches ? "true" : "false", atomic_load(&shm->rate), bae_src_out_rate(), bae_src_stage_rate(), st.proc ? st.proc : 1, st.out_hz, rates, how[0], how[1], how[2], how[3], how[4], kind, dsd, atomic_load(&shm->running) ? "true" : "false",
-             st.tone ? "true" : "false", s.period_ns > 0 ? s.avg_ns / s.period_ns * 100 : 0, s.guard_db_max, settings_rx, sc[0], sc[1], sc[2], st.iface, cur, snd, peers);
+             st.tone ? "true" : "false", s.period_ns > 0 ? s.avg_ns / s.period_ns * 100 : 0, s.guard_db_max, settings_rx, sc[0], sc[1], sc[2], ir_name, ir_info, st.iface, cur, snd, peers);
     return j;
 }
 
@@ -352,9 +418,15 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
             memcpy(&st.s, d, sizeof st.s);
             settings_rx++;
             bae_io_set_settings(io, &st.s);   /* the running effects take them at the next block, no rebuild */
-            rebuild_if_needed();
+            if (!st.s.conv_on) rebuild_if_needed();   /* a long response takes a moment: the timer makes one build of a whole slider's drag */
             save();
         }
+    } else if (!strcmp(t, "ir")) {   /* a WAV for Convolution, or no data: none */
+        size_t n = 0;
+        const uint8_t *wav = xpc_dictionary_get_data(msg, "wav", &n);
+        char err[200] = "";
+        if (!take_ir(xpc_dictionary_get_string(msg, "name"), wav, n, err, sizeof err)) xpc_dictionary_set_string(r, "error", err);
+        else save_ir(wav, n);   /* the timer builds with it */
     } else if (!strcmp(t, "tone")) {
         st.tone = xpc_dictionary_get_bool(msg, "on");
         bae_io_set_on(io, st.tone);
@@ -455,7 +527,7 @@ int main(void)
     bae_src_set_processing(st.proc);
 
     mq = dispatch_queue_create("com.etaaudio.baed", DISPATCH_QUEUE_SERIAL);
-    dispatch_sync(mq, ^{ rebuild_if_needed(); });
+    dispatch_sync(mq, ^{ load_ir(); rebuild_if_needed(); });
     listen_on(BAE_XPC_DRIVER, on_driver);
     listen_on(BAE_XPC_APP, on_app);
     dispatch_source_t t = dispatch_source_create(DISPATCH_SOURCE_TYPE_TIMER, 0, 0, mq);
