@@ -134,18 +134,42 @@ fn harmonics_curve(levels: &[f32; 5], phases: &[f32; 5], y: &mut [f32]) {
 }
 
 // harmonics.js saturatorCurve: drive built in, over its own peak.
-fn saturator_curve(sat: Sat, drive_db: f32, y: &mut [f32]) {
-    let f = |x: f64| match sat {
+fn saturator(sat: Sat, x: f64) -> f64 {
+    match sat {
         Sat::Soft => x.tanh(),
         Sat::Hard => x.clamp(-1.0, 1.0),
         Sat::Asym => (x + 0.35).tanh() - 0.35f64.tanh(),
         Sat::Gentle => if x.abs() >= 1.5 { x.signum() } else { x - 4.0 * x * x * x / 27.0 },
-    };
+    }
+}
+
+fn saturator_curve(sat: Sat, drive_db: f32, y: &mut [f32]) {
+    let f = |x: f64| saturator(sat, x);
     let k = 10f64.powf(drive_db as f64 / 20.0);
     let peak = f(k).abs().max(f(-k).abs());
     for (i, out) in y.iter_mut().enumerate() {
         *out = (f(k * SPAN as f64 * (2.0 * i as f64 / (N - 1) as f64 - 1.0)) / peak) as f32;
     }
+}
+
+// harmonics.js satMakeup: the gain that keeps a saturator as loud as the clean sound, whatever the drive and mix.
+// Worked out once from the curve, not from the music: noise at -16 dBFS RMS, music mastered to a usual -14
+// without its bass (which stays clean), comes out as strong as it went in (without its DC, which is taken out later).
+fn saturator_makeup(sat: Sat, drive_db: f32, mix: f32) -> f64 {
+    let k = 10f64.powf(drive_db as f64 / 20.0);
+    let f = |x: f64| saturator(sat, x);
+    let peak = f(k).abs().max(f(-k).abs());
+    let (sigma, m) = (10f64.powf(-16.0 / 20.0), mix as f64);
+    let (mut w, mut mean, mut power) = (0.0, 0.0, 0.0);
+    for i in -400..=400 {
+        let z = i as f64 / 100.0;
+        let p = (-z * z / 2.0).exp();
+        let y = m * f(k * sigma * z) / peak + (1.0 - m) * sigma * z;
+        w += p;
+        mean += p * y;
+        power += p * y * y;
+    }
+    sigma / (power / w - (mean / w).powi(2)).sqrt()
 }
 
 // page.js SOFT_CLIP: straight to -1.5 dB, then bends towards the ceiling; input -4..4.
@@ -647,8 +671,9 @@ impl Dsp {
                 Harm::Off => {}
             }
             // Mix blends with a straight line inside the curve, so there is no dry path to comb against.
+            let g = if let Harm::Sat(sat) = s.harm { saturator_makeup(sat, s.drive_db, s.mix) as f32 } else { 1.0 };
             for (i, v) in table.iter_mut().enumerate() {
-                *v = s.mix * *v + (1.0 - s.mix) * SPAN * (2.0 * i as f32 / (N - 1) as f32 - 1.0);
+                *v = g * (s.mix * *v + (1.0 - s.mix) * SPAN * (2.0 * i as f32 / (N - 1) as f32 - 1.0));
             }
             self.now.table.integrate();
             self.curve_key = Some(key);
@@ -821,6 +846,25 @@ mod tests {
     }
     fn db(a: f32) -> f32 { 20.0 * a.log10() }
 
+    // From harmonics.js satMakeup (node).
+    const MAKEUPS: [(Sat, f32, f32, f64); 16] = [
+        (Sat::Soft, 0.0, 1.0, 0.7804529523176148),
+        (Sat::Soft, 6.0, 0.5, 0.6902067300496453),
+        (Sat::Soft, 12.0, 1.0, 0.32474185394800403),
+        (Sat::Soft, 24.0, 1.0, 0.18934052613260138),
+        (Sat::Hard, 0.0, 1.0, 1.0005257885984389),
+        (Sat::Hard, 6.0, 0.5, 0.6686226859420445),
+        (Sat::Hard, 12.0, 1.0, 0.27900132477158207),
+        (Sat::Hard, 24.0, 1.0, 0.17814230565222297),
+        (Sat::Asym, 0.0, 1.0, 1.038615018945519),
+        (Sat::Asym, 6.0, 0.5, 0.8621885342109518),
+        (Sat::Asym, 12.0, 1.0, 0.4567779928295415),
+        (Sat::Asym, 24.0, 1.0, 0.2545486710145922),
+        (Sat::Gentle, 0.0, 1.0, 0.8618324071749619),
+        (Sat::Gentle, 6.0, 0.5, 0.6881322793058424),
+        (Sat::Gentle, 12.0, 1.0, 0.29964547151557835),
+        (Sat::Gentle, 24.0, 1.0, 0.18171450420288807)];
+
     #[test]
     fn curves_match_extension() {
         // Reference values from the extension's harmonics.js (node), at these indices.
@@ -842,6 +886,11 @@ mod tests {
             assert!((a[i] as f64 - ra).abs() < 1e-5, "custom default at {i}: {} vs {ra}", a[i]);
             assert!((b[i] as f64 - rb).abs() < 1e-5, "custom loud at {i}: {} vs {rb}", b[i]);
             assert!((c[i] as f64 - rc).abs() < 1e-5, "asym at {i}: {} vs {rc}", c[i]);
+        }
+        // satMakeup, the same way
+        for (sat, drive, mix, want) in MAKEUPS {
+            let got = saturator_makeup(sat, drive, mix);
+            assert!((got - want).abs() < 1e-6, "makeup {sat:?} +{drive} dB at {mix}: {got} vs {want}");
         }
         for t in 0..6 { // every tube: 0 -> 0, small-signal gain 1
             assert!(tube_point(t, 2048).abs() < 1e-4);
