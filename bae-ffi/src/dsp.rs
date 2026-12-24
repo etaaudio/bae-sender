@@ -7,7 +7,9 @@
 //   2. pub fn guard_db(), the peak guard's current gain reduction in dB;
 //   3. safe output: NoRumble after Harmonics and after the clip guard, Limiter at the very end;
 //   4. every change glides: a new Harmonics curve fades in over the old one, B-Mode's modes and
-//      level and the crossfeed's amounts move over milliseconds. src/safety.rs checks 3 and 4.
+//      level and the crossfeed's amounts move over milliseconds. src/safety.rs checks 3 and 4;
+//   5. less aliasing: curves are averaged between samples (Table::between), and the clip guard's second
+//      clip at the base rate is gone (Limiter does its work). src/alias.rs checks it.
 //
 // dsp.rs: the extension's Tone chain (page.js buildChain/tune), sample by sample, no host types.
 // Fixed order: B-Mode -> Harmonics -> Crossfeed -> Gain -> Clip guard (the extension's default).
@@ -157,15 +159,43 @@ fn soft_clip_curve(y: &mut [f32]) {
     }
 }
 
-// A WaveShaperNode lookup: u in -1..1 across the table, clamped at the ends, linear between points.
-#[inline]
-fn lookup(table: &[f32], u: f32) -> f32 {
-    let v = (u + 1.0) * 0.5 * (N - 1) as f32;
-    if v <= 0.0 { return table[0]; }
-    if v >= (N - 1) as f32 { return table[N - 1]; }
-    let i = v as usize;
-    let t = v - i as f32;
-    table[i] + t * (table[i + 1] - table[i])
+// A WaveShaperNode's table: u in -1..1 across it, clamped at the ends, linear between points. With its integral,
+// so a curve can be averaged over the line from one sample to the next instead of read at each: what would fold
+// back from around the sample rate mostly cancels (first-order antiderivative antialiasing).
+struct Table { y: Vec<f32>, area: Vec<f64> } // area: the integral up to each point, in points
+
+impl Table {
+    fn new() -> Self { Table { y: vec![0.0; N], area: vec![0.0; N] } }
+    // After `y` changes.
+    fn integrate(&mut self) {
+        for i in 1..N { self.area[i] = self.area[i - 1] + 0.5 * (self.y[i - 1] as f64 + self.y[i] as f64) }
+    }
+    #[inline]
+    fn at(&self, v: f64) -> f64 {
+        if v <= 0.0 { return self.y[0] as f64 }
+        if v >= (N - 1) as f64 { return self.y[N - 1] as f64 }
+        let i = v as usize;
+        let (a, b) = (self.y[i] as f64, self.y[i + 1] as f64);
+        a + (v - i as f64) * (b - a)
+    }
+    #[inline]
+    fn upto(&self, v: f64) -> f64 {
+        if v <= 0.0 { return v * self.y[0] as f64 }
+        let i = v as usize;
+        if i >= N - 1 { return self.area[N - 1] + (v - (N - 1) as f64) * self.y[N - 1] as f64 }
+        let (a, b, t) = (self.y[i] as f64, self.y[i + 1] as f64, v - i as f64);
+        self.area[i] + t * (a + 0.5 * t * (b - a))
+    }
+    // The curve at u, for a sound that was at u0 a sample ago. Only what the curve adds (it less a straight line of
+    // slope `line`) is averaged, so the sound itself isn't dulled or moved in time.
+    #[inline]
+    fn between(&self, u0: f32, u: f32, line: f32) -> f32 {
+        const HALF: f64 = 0.5 * (N - 1) as f64;
+        let (v0, v) = ((u0 as f64 + 1.0) * HALF, (u as f64 + 1.0) * HALF);
+        let d = v - v0;
+        let y = if d.abs() < 1e-3 { self.at(0.5 * (v + v0)) } else { (self.upto(v) - self.upto(v0)) / d };
+        (y + 0.5 * (u as f64 - u0 as f64) * line as f64) as f32
+    }
 }
 
 // ---- oversampling -------------------------------------------------------------------------
@@ -268,8 +298,10 @@ impl Halfband {
 struct Oversampler { st: Vec<Halfband> }
 
 impl Oversampler {
-    fn new() -> Self {
-        let first = Halfband::new(halfband_coefs(100.0, 0.04));
+    // Steeper at high rates: harmonics fill the band up to its edge there, and what the filter lets by just past it
+    // would mix back down. Below, only sound above 20 kHz would gain, for more delay near it.
+    fn new(fs: f32) -> Self {
+        let first = Halfband::new(halfband_coefs(100.0, if fs < 88_000.0 { 0.04 } else { 0.005 }));
         let rest = Halfband::new(halfband_coefs(100.0, 0.1));
         Oversampler { st: vec![first, rest.clone(), rest.clone(), rest] }
     }
@@ -429,7 +461,7 @@ impl Fade {
 }
 
 // A Harmonics curve as shape() runs it.
-struct Curve { table: Vec<f32>, drive_in: f32, makeup: f32, sat: bool }
+struct Curve { table: Table, drive_in: f32, makeup: f32, sat: bool }
 
 const RING: usize = 1024; // crossfeed delay line; 700 us fits up to ~1.4 MHz
 
@@ -453,6 +485,7 @@ pub struct Dsp {
     harm: Fade,
     now: Curve,
     old: Curve,
+    was: [St; 2], // per channel: the sound, and its part above the high-pass, a sample ago
     swap: Fade, // from old to now
     added: NoRumble,
     hos: Oversampler,
@@ -472,12 +505,16 @@ pub struct Dsp {
     gain_to: f32,
     // Clip guard
     guard: Fade,
-    clip: Vec<f32>,
+    clip: Table,
+    clip_was: St, // its input a sample ago
     gos: Oversampler,
     thr: f32,
     env: f32,
     att: f32,
     rel: f32,
+    held: [f32; 2],
+    held_for: u32,
+    hold: u32,
     slow_g: f32,
     slow_k: f32,
     guarded: NoRumble,
@@ -488,20 +525,21 @@ pub struct Dsp {
 impl Dsp {
     pub fn new(fs: f32) -> Self {
         let fade = Fade { w: 0.0, on: false, step: 1.0 / (FADE_S * fs) };
-        let mut clip = vec![0.0; N];
-        soft_clip_curve(&mut clip);
+        let mut clip = Table::new();
+        soft_clip_curve(&mut clip.y);
+        clip.integrate();
         let mut d = Dsp {
             fs, last: None, want: None, glide: 1.0 - (-1.0 / (0.01 * fs)).exp(), curve_key: None, os: 2,
             bmode: fade, pre: 1.0, pre_to: 1.0, shelf: [Bq64::default(); 2], bell: [Bq64::default(); 2], use_bell: fade,
-            harm: fade, now: Curve { table: vec![0.0; N], drive_in: 1.0, makeup: 1.0, sat: false },
-            old: Curve { table: vec![0.0; N], drive_in: 1.0, makeup: 1.0, sat: false }, swap: fade, added: NoRumble::new(fs),
-            hos: Oversampler::new(), hp: [Bq64::default(); 2],
+            harm: fade, now: Curve { table: Table::new(), drive_in: 1.0, makeup: 1.0, sat: false },
+            old: Curve { table: Table::new(), drive_in: 1.0, makeup: 1.0, sat: false }, was: [[0.0; 2]; 2], swap: fade, added: NoRumble::new(fs),
+            hos: Oversampler::new(fs), hp: [Bq64::default(); 2],
             feed: fade, direct: 1.0, cross: 0.0, lp_a: 0.0, feed_to: [1.0, 0.0, 0.0, 0.0], lp: [0.0; 2],
             ring: [vec![0.0; RING], vec![0.0; RING]], wpos: 0, delay: 0.0,
             gain: 1.0, gain_to: 1.0,
-            guard: fade, clip, gos: Oversampler::new(), thr: 1.0, env: 0.0,
+            guard: fade, clip, clip_was: [0.0; 2], gos: Oversampler::new(fs), thr: 1.0, env: 0.0,
             att: 1.0 - (-1.0 / (0.001 * fs)).exp(), rel: 1.0 - (-1.0 / (0.1 * fs)).exp(),
-            slow_g: 1.0, slow_k: 1.0 - (-1.0 / (0.5 * fs)).exp(), guarded: NoRumble::new(fs), limiter: Limiter::new(fs), top: 10f32.powf(GUARD_CEILING_DB / 20.0),
+            held: [0.0; 2], held_for: 0, hold: ((0.0025 * fs) as u32).max(1), slow_g: 1.0, slow_k: 1.0 - (-1.0 / (0.5 * fs)).exp(), guarded: NoRumble::new(fs), limiter: Limiter::new(fs), top: 10f32.powf(GUARD_CEILING_DB / 20.0),
         };
         d.set(&Settings::default());
         d
@@ -563,6 +601,7 @@ impl Dsp {
             self.hos.reset();
             self.hp.iter_mut().for_each(Bq64::reset);
             self.added.reset();
+            self.was = [[0.0; 2]; 2];
         }
         let sat = matches!(s.harm, Harm::Sat(_));
         if sat {
@@ -578,7 +617,7 @@ impl Dsp {
             self.now.sat = sat;
             self.now.drive_in = drive / SPAN;
             self.now.makeup = 1.0 / drive;
-            let table = &mut self.now.table;
+            let table = &mut self.now.table.y;
             match s.harm {
                 Harm::Tube(t) => (0..N).for_each(|i| table[i] = tube_point(t, i)),
                 Harm::Custom => harmonics_curve(&s.levels, &s.phases, table),
@@ -589,6 +628,7 @@ impl Dsp {
             for (i, v) in table.iter_mut().enumerate() {
                 *v = s.mix * *v + (1.0 - s.mix) * SPAN * (2.0 * i as f32 / (N - 1) as f32 - 1.0);
             }
+            self.now.table.integrate();
             self.curve_key = Some(key);
             self.swap.on = true;
             self.swap.w = if self.harm.w > 0.0 { 0.0 } else { 1.0 };
@@ -652,8 +692,8 @@ impl Dsp {
             if !self.harm.idle() {
                 let (w, n) = (self.harm.tick(), self.swap.tick());
                 let (now, old) = (&self.now, if n < 1.0 { Some((&self.old, n)) } else { None });
-                let [hl, hr] = &mut self.hp;
-                let [a, b] = self.hos.run([x, y], k, |[u, v]| [shape(now, old, hl, u), shape(now, old, hr, v)]);
+                let ([hl, hr], [wl, wr]) = (&mut self.hp, &mut self.was);
+                let [a, b] = self.hos.run([x, y], k, |[u, v]| [shape(now, old, hl, wl, u), shape(now, old, hr, wr, v)]);
                 let (a, b) = (self.added.run(0, a, x), self.added.run(1, b, y));
                 x += w * (a - x);
                 y += w * (b - y);
@@ -688,15 +728,21 @@ impl Dsp {
 
             if !self.guard.idle() {
                 let w = self.guard.tick();
-                let peak = x.abs().max(y.abs());
+                // The peak of the last 2.5 to 5 ms: single samples of a high tone rise and fall in a beat of their own, and a
+                // gain that follows it puts that beat into the sound.
+                if self.held_for == 0 { self.held = [0.0, self.held[0]]; self.held_for = self.hold }
+                self.held_for -= 1;
+                self.held[0] = self.held[0].max(x.abs()).max(y.abs());
+                let peak = self.held[0].max(self.held[1]);
                 let target = if peak > self.thr { 20.0 * (peak / self.thr).log10() * (1.0 - 1.0 / GUARD_RATIO) } else { 0.0 };
                 self.env += (target - self.env) * if target > self.env { self.att } else { self.rel };
                 let g = if self.env > 1e-6 { 10f32.powf(-self.env / 20.0) } else { 1.0 };
-                let clip = &self.clip;
-                let [a, b] = self.gos.run([x * g, y * g], k, |[u, v]| [lookup(clip, u * 0.25), lookup(clip, v * 0.25)]);
-                // The down-filter rings past the clip (up to +2 dB, measured); the same curve again at
-                // the base rate catches it. It barely bends anything, so it adds next to no aliasing.
-                let (a, b) = if k > 0 { (lookup(clip, a * 0.25), lookup(clip, b * 0.25)) } else { (a, b) };
+                let (clip, was) = (&self.clip, &mut self.clip_was);
+                let [a, b] = self.gos.run([x * g, y * g], k, |[u, v]| {
+                    let out = [clip.between(was[0] * 0.25, u * 0.25, 4.0), clip.between(was[1] * 0.25, v * 0.25, 4.0)];
+                    *was = [u, v];
+                    out
+                }); // the down-filter rings past the clip, up to +2 dB: Limiter takes that
                 // Against the slowly moving gain, so the gain's own wobble counts as made here too.
                 self.slow_g += (g - self.slow_g) * self.slow_k;
                 let (a, b) = (self.guarded.run(0, a, x * self.slow_g), self.guarded.run(1, b, y * self.slow_g));
@@ -712,10 +758,14 @@ impl Dsp {
 // Harmonics at the oversampled rate. Saturators: only the band above the high-pass goes through
 // the curve; the rest comes back clean as x - hp(x), at the same rate, so both line up exactly.
 #[inline]
-fn shape(now: &Curve, old: Option<(&Curve, f32)>, hp: &mut Bq64, x: f32) -> f32 {
+fn shape(now: &Curve, old: Option<(&Curve, f32)>, hp: &mut Bq64, was: &mut St, x: f32) -> f32 {
     let h = if now.sat || old.is_some_and(|(c, _)| c.sat) { hp.run(x) } else { 0.0 };
-    let f = |c: &Curve| if c.sat { lookup(&c.table, h / SPAN) + (x - h) } else { lookup(&c.table, x * c.drive_in) * c.makeup };
-    match old { None => f(now), Some((c, w)) => { let o = f(c); o + w * (f(now) - o) } }
+    let [x0, h0] = *was;
+    let f = |c: &Curve| if c.sat { c.table.between(h0 / SPAN, h / SPAN, SPAN) + (x - h) }
+                        else { c.table.between(x0 * c.drive_in, x * c.drive_in, SPAN) * c.makeup };
+    let y = match old { None => f(now), Some((c, w)) => { let o = f(c); o + w * (f(now) - o) } };
+    *was = [x, h];
+    y
 }
 
 // Self-checks: cargo test --release. Benchmark: cargo test --release bench -- --ignored --nocapture
@@ -773,7 +823,7 @@ mod tests {
     fn oversampler_is_clean() {
         let fs = 48000.0;
         for k in 1..=MAX_OS {
-            let mut os = Oversampler::new();
+            let mut os = Oversampler::new(fs);
             for hz in [1000.0, 18000.0] {
                 let out: Vec<f32> = tone(fs, hz, 16384).iter().map(|&v| os.run([v, -v], k, |u| u)[0]).collect();
                 let g = db(level(&out[4096..], fs, hz));

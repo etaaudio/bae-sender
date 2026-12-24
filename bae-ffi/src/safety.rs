@@ -2,7 +2,7 @@
 // What could make an amp protect itself or hurt a speaker, for every style at its extremes: DC and content below
 // 20 Hz that BAE makes itself, peaks, jumps when a setting changes, bad input. The tests' signals have nothing below
 // 20 Hz (the changes excepted), so what is there is BAE's.   cargo test --release safety
-// The table in docs/output-safety.md:  cargo test --release safety_table -- --ignored --nocapture
+// The table in docs/sound-checks.md:  cargo test --release safety_table -- --ignored --nocapture
 use crate::dsp::{Dsp, Feed, Harm, Sat, Settings};
 use std::f64::consts::PI;
 

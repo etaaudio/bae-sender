@@ -25,7 +25,7 @@ This version imports ETA 0.5.0 (`sender/ETA_BASE`), linked as [`eta`](eta).
   - **B-Mode:** a bass shelf, with the level drop that makes room for it.
   - **Harmonics:** tube models (300B, 845, 6SN7, 12AU7, tape, vinyl), saturators and custom harmonics, each starting at 1% total harmonic.
   - **Crossfeed:** light, medium, strong, custom or resistor, for headphones.
-  - **Gain** and a **peak guard** that holds peaks at −0.3 dBFS.
+  - **Gain** and a **peak guard** that holds peaks at −0.3 dBFS. The DC, rumble and aliasing the effects add are kept under set limits: [measured](docs/sound-checks.md).
 - **Output rate:** the source's rate, any PCM rate the DAC lists, or **DSD64 to DSD1024** (native, or DoP where the DAC has no native DSD), from what the receiver reports. The audio is upsampled once, before the effects, with your choice of filter (linear phase, long linear phase, minimum phase, Sinc); DSD goes through a 5th- or 7th-order noise-shaping modulator.
 - **Its own ETA sender:** BAE pairs with the receiver like a second computer. The receiver plays whichever sender started music last, so BAE and ETA take turns without switching anything.
 - **Network:** Automatic (wired first, switching after 2 s without the receiver) or a fixed interface.
