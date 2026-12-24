@@ -9,6 +9,21 @@
 #include <assert.h>
 #include <sys/stat.h>
 
+/* One "ir" message through on_app, as BAE Player sends it, over a connection of this test's own. The answer's error, or "". */
+static const char *send_ir(xpc_connection_t c, const uint8_t *wav, size_t n)
+{
+    static char err[200];
+    xpc_object_t m = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(m, "type", "ir");
+    if (n) { xpc_dictionary_set_string(m, "name", "Room.wav"); xpc_dictionary_set_data(m, "wav", wav, n); }
+    xpc_object_t r = xpc_connection_send_message_with_reply_sync(c, m);
+    assert(xpc_get_type(r) == XPC_TYPE_DICTIONARY);
+    const char *e = xpc_dictionary_get_string(r, "error");
+    snprintf(err, sizeof err, "%s", e ? e : "");
+    xpc_release(r); xpc_release(m);
+    return err;
+}
+
 int main(void)
 {
     /* the sender's commands from BAE Player (rx_output, group, rx_pair): what goes through */
@@ -69,6 +84,61 @@ int main(void)
     memset(&st, 0, sizeof st);
     load();
     assert(st.s.bell == 1 && st.s.bell_hz == 3150 && st.s.bell_q == 4.2f && st.proc == 8 && !strcmp(st.iface, "en3"));
+    /* 0.4.0's file: everything carried over, Convolution at its defaults */
+    state_v3 o3;
+    memcpy(o3.s, &st.s, 316);
+    memcpy(o3.rest, &st.tone, sizeof o3.rest);
+    f = fopen(STATE_FILE, "wb"); fwrite(&o3, sizeof o3, 1, f); fclose(f);
+    state had = st;
+    memset(&st, 0, sizeof st);
+    load();
+    assert(!memcmp(&had, &st, sizeof st) && st.s.conv_on == 0 && st.s.conv_norm == 1 && st.s.conv_mix == 1 && st.s.conv_length == 1);
+    save();
+    /* Convolution's response: kept over a restart, name and all; a broken file changes nothing; none again */
+    uint8_t wav[244] = "RIFF....WAVEfmt \x10\0\0\0\x01\0\x01\0\x80\xbb\0\0\0\0\0\0\x02\0\x10\0data\xc8\0\0\0";
+    for (int i = 44; i < 244; i++) wav[i] = (uint8_t)(i * 7);
+    char why[200] = "";
+    assert(take_ir("My \"room\"\n.wav", wav, sizeof wav, why, sizeof why));
+    save_ir(wav, sizeof wav);
+    assert(!strcmp(ir_name, "My _room__.wav") && !strcmp(ir_info, "mono \xc2\xb7 48 kHz \xc2\xb7 100 samples (0.00 s)"));
+    const bae_ir *was = ir;
+    assert(!take_ir("bad.wav", wav, 40, why, sizeof why) && strstr(why, "broken") && ir == was && !strcmp(ir_name, "My _room__.wav"));
+    bae_ir_free(ir); ir = NULL; ir_name[0] = 0;
+    load_ir();
+    assert(ir && !strcmp(ir_name, "My _room__.wav"));
+    char longname[400]; for (int i = 0; i < 133; i++) memcpy(longname + 3 * i, "\xe2\x82\xac", 4);   /* cut between characters */
+    set_ir_name(longname); assert(strlen(ir_name) == 255);
+    set_ir_name("x\xff"); assert(!strcmp(ir_name, "response.wav"));
+    set_ir_name(NULL); assert(!strcmp(ir_name, "response.wav"));
+    f = fopen(IR_FILE, "wb"); fwrite(wav, 200, 1, f); fclose(f);   /* a damaged file: started without */
+    bae_ir_free(ir); ir = NULL;
+    load_ir();
+    assert(!ir);
+    assert(take_ir(NULL, NULL, 0, why, sizeof why) && !ir && !ir_name[0]);
+    save_ir(NULL, 0);
+    assert(access(IR_FILE, F_OK));
+    xpc_connection_t l = xpc_connection_create(NULL, NULL);
+    xpc_connection_set_event_handler(l, ^(xpc_object_t p) {
+        if (xpc_get_type(p) != XPC_TYPE_CONNECTION) return;
+        xpc_connection_set_event_handler(p, ^(xpc_object_t m) { if (xpc_get_type(m) == XPC_TYPE_DICTIONARY) on_app(p, m); });
+        xpc_connection_resume(p);
+    });
+    xpc_connection_resume(l);
+    xpc_endpoint_t e = xpc_endpoint_create(l);
+    xpc_connection_t c = xpc_connection_create_from_endpoint(e);
+    xpc_connection_set_event_handler(c, ^(xpc_object_t m) { (void)m; });
+    xpc_connection_resume(c);
+    assert(!*send_ir(c, wav, sizeof wav) && ir && !strcmp(ir_name, "Room.wav") && !access(IR_FILE, F_OK));
+    assert(strstr(send_ir(c, wav, 40), "broken") && ir && !access(IR_FILE, F_OK));
+    size_t most = BAE_IR_MAX_BYTES;   /* the largest there is goes through; one byte more is refused, and the one in use stays */
+    uint8_t *large = calloc(1, most + 1);
+    uint32_t rate = 768000, bytes = (uint32_t)most - 44;
+    memcpy(large, wav, 44); memcpy(large + 24, &rate, 4); memcpy(large + 40, &bytes, 4); large[1045] = 9;
+    assert(strstr(send_ir(c, large, most + 1), "16 MB") && !strcmp(ir_info, "mono \xc2\xb7 48 kHz \xc2\xb7 100 samples (0.00 s)"));
+    large[22] = 2; assert(!*send_ir(c, large, most) && strstr(ir_info, "768 kHz"));
+    free(large);
+    assert(!*send_ir(c, NULL, 0) && !ir && access(IR_FILE, F_OK));
+    xpc_connection_cancel(c); xpc_connection_cancel(l);
     /* a file from a newer version (longer): not read at the wrong places, defaults instead */
     f = fopen(STATE_FILE, "ab"); fwrite("12345678", 8, 1, f); fclose(f);
     memset(&st, 0, sizeof st);

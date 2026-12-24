@@ -62,7 +62,7 @@ static double play(bae_shm *shm, int ms)
         if (bae_src_out_rate() != built) {   /* as baed does */
             built = bae_src_out_rate();
             bae_io_set_rate(io, built);
-            bae_build *b = bae_io_publish(io, bae_build_new((float)built, &s));
+            bae_build *b = bae_io_publish(io, bae_build_new((float)built, &s, NULL));
             bae_build_free(b);
         }
         bae_build_free(bae_io_take_retired(io));

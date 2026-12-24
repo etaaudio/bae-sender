@@ -75,7 +75,7 @@ the new one has faded in, and the largest step is the sound's own. The same way 
 every other, 12 styles, 5 rates.
 
 **Too much for the Mac:** with Harmonics, the Saturator and everything else on, the effects take up to 30% of one core of
-an M1, twice that for a moment during a switch. For that, oversampling is held to 16x up to 96 kHz, 8x at 192, 4x at 384 and
+an M1 (45% at 1536 kHz with Convolution), twice that for a moment during a switch. For that, oversampling is held to 16x up to 96 kHz, 8x at 192, 4x at 384 and
 none at 768 or above. If sound still can't be worked out in time, it fades to silence for
 5 seconds and tries again.
 
@@ -104,8 +104,35 @@ The second is on purpose: BAE Sender takes out rumble below 20 Hz more steeply, 
 a little before the Saturator. With Chrome's filter it was 0.03 dB. `make check` compares six of the links (`sounds_like_chrome`).
 The peak guard differs by design: Chrome's is the browser's compressor.
 
-**What BAE for Chrome has and BAE Sender doesn't:** Convolution, for now. Codec choice, speed and pitch, true volume, the audio path and the
+**What BAE for Chrome has and BAE Sender doesn't:** codec choice, speed and pitch, true volume, the audio path and the
 display on the player are about web players; BAE Sender gets the sound after them.
+
+## Convolution
+
+With a file of the user's. Offline, at 48 kHz, the same files and settings through Chrome's `page.js` and BAE Sender (50, 400 and 3000 Hz at once):
+
+| | Largest difference |
+|---|---|
+| 48 kHz files, normalized or a correction as it is, with every setting | 0.00 dB |
+| 44.1 and 96 kHz files made of noise up to their highest pitch, normalized | 0.55 dB |
+| Loud files with Normalize off | up to 11 dB quieter here |
+
+The last is on purpose: with Normalize off a file can make the sound 12 dB louder at most (measured with noise). Chrome has no such limit. Two more
+differences: a file made at another rate sounds as loud as at its own (in Chrome its level follows the two rates when Normalize is off), and the rumble below 20 Hz is taken out
+after Convolution, since a file can lift it as far as it likes. What a file has above 48 kHz is left out.
+
+**Safe with any file** (`tests/test_conv.c`): a second of reverb, a lopsided file that lifts DC and deep bass, one 59 dB too loud and one turned over
+were loaded, swapped and removed while music played, and every setting changed, at 44.1 to 1536 kHz. No sample-to-sample step was larger than half of a
+full-scale 1 kHz tone's own, below 5 Hz stayed under -35 dBFS, DC under -66 once settled, and nothing went over full scale. Damaged files are refused and
+the one in use plays on: 60,000 files with random damage never crashed it.
+
+**The sound comes out up to 16 ms later** while it's on, wet and dry alike. A reverb rings out after the music stops.
+
+| Processor time, of one M1 core | 48 kHz | 192 kHz | 768 kHz | 1536 kHz |
+|---|---|---|---|---|
+| 0.1 s file | 0.3% | 2% | 6% | 13% |
+| 1 s file | 0.6% | 3% | 7% | 14% |
+| 10 s file, the longest | 1.4% | 4% | 8% | 14% |
 
 ## Saturator: as loud at any Drive
 

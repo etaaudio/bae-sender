@@ -7,11 +7,13 @@
 
 #[allow(clippy::all)]
 mod dsp;
+mod conv;
 #[cfg(test)]
 mod safety;
 #[cfg(test)]
 mod alias;
 
+use conv::{Channels, Ir, Shaping};
 use dsp::{band_curve, Band, Dsp, Feed, Guard, Sat, Settings, Shape, Through, N, STAGES};
 use std::ffi::{c_char, CStr};
 
@@ -55,6 +57,14 @@ pub struct bae_settings {
     pub band_drive: [f32; 3],  // 0..12 dB
     pub band_mix: [f32; 3],    // 0..1
     pub xo: [f32; 2],          // 60..1000 and 1000..10000 Hz, the second at least twice the first
+    // Convolution (added in 0.5); the response itself goes to bae_dsp_new_ir. Not in preset links, as in Chrome.
+    pub conv_on: u8,
+    pub conv_channels: u8, // 0 as in the file, 1 left to both, 2 right to both, 3 swapped
+    pub conv_norm: u8,     // 0 as loud as in the file, 1 normalized
+    pub conv_mix: f32,     // 0..1
+    pub conv_trim: f32,    // -24..12 dB, on the wet sound
+    pub conv_delay: f32,   // 0..50 ms, of the wet sound
+    pub conv_length: f32,  // 0.1..1 of the response
 }
 
 const TUBES: [&str; 6] = ["300b", "845", "6sn7", "12au7", "tape", "vinyl"];
@@ -76,6 +86,7 @@ impl Default for bae_settings {
             bell: 0, bell_hz: 1000.0, bell_db: -6.0, bell_q: 2.0,
             sat_on: 0, sat_through: 0, band_shape: [3, 1, 0], order: [0, 1, 2, 3, 4, 5, 6],
             band_drive: [6.0, 3.0, 0.0], band_mix: [1.0; 3], xo: [250.0, 2500.0],
+            conv_on: 0, conv_channels: 0, conv_norm: 1, conv_mix: 1.0, conv_trim: 0.0, conv_delay: 0.0, conv_length: 1.0,
         }
     }
 }
@@ -131,6 +142,8 @@ fn to_dsp(s: &bae_settings, fs: f32) -> Option<Settings> {
         && within(s.drive_db, 0.0, DRIVE_MAX) && within(s.mix, 0.0, 1.0)
         && s.sat_on <= 1 && s.sat_through <= 2 && s.band_shape.iter().all(|&b| b <= 10)
         && s.band_drive.iter().all(|&d| within(d, 0.0, DRIVE_MAX)) && s.band_mix.iter().all(|&m| within(m, 0.0, 1.0)) && xo_ok(s.xo)
+        && s.conv_on <= 1 && s.conv_channels <= 3 && s.conv_norm <= 1 && within(s.conv_mix, 0.0, 1.0)
+        && within(s.conv_trim, -24.0, 12.0) && within(s.conv_delay, 0.0, 50.0) && within(s.conv_length, 0.1, 1.0)
         && (0..7).all(|i| s.order.contains(&i))
         && s.feed <= 6 && within(s.feed_db, 1.0, 15.0) && within(s.feed_hz, 300.0, 2000.0)
         && within(s.feed_us, 100.0, 700.0) && within(s.feed_res, 0.0, 6.0) && within(s.feed_src, -1.0, 3.0)
@@ -159,6 +172,9 @@ fn to_dsp(s: &bae_settings, fs: f32) -> Option<Settings> {
         feed_us: s.feed_us,
         feed_res: s.feed_res,
         feed_src: s.feed_src,
+        conv: false, // Dsp::load
+        conv_mix: s.conv_mix,
+        conv_trim: s.conv_trim,
         guard: [Guard::Off, Guard::Limiter, Guard::Cap][s.guard as usize],
         order: s.order.map(|i| STAGES[i as usize]),
         os: os_used(fs, s.os),
@@ -168,11 +184,18 @@ fn to_dsp(s: &bae_settings, fs: f32) -> Option<Settings> {
 /// A Dsp for `fs` with settings `s`, or null if anything in `s` is invalid. Allocates: never call
 /// on the real-time thread.
 #[no_mangle]
-pub unsafe extern "C" fn bae_dsp_new(fs: f32, s: *const bae_settings) -> *mut Dsp {
+pub unsafe extern "C" fn bae_dsp_new(fs: f32, s: *const bae_settings) -> *mut Dsp { bae_dsp_new_ir(fs, s, std::ptr::null()) }
+
+/// The same with an impulse response for Convolution (null: none). It's not needed once this returns.
+#[no_mangle]
+pub unsafe extern "C" fn bae_dsp_new_ir(fs: f32, s: *const bae_settings, ir: *const Ir) -> *mut Dsp {
     let Some(s) = s.as_ref() else { return std::ptr::null_mut() };
     let Some(st) = to_dsp(s, fs) else { return std::ptr::null_mut() };
     let mut d = Dsp::new(fs);
     d.set(&st);
+    if let (Some(ir), 1) = (ir.as_ref(), s.conv_on) {
+        d.load(ir, Shaping { channels: [Channels::File, Channels::Left, Channels::Right, Channels::Swap][s.conv_channels as usize], norm: s.conv_norm == 1, length: s.conv_length, delay_ms: s.conv_delay });
+    }
     d.reset();
     Box::into_raw(Box::new(d))
 }
@@ -189,11 +212,35 @@ pub unsafe extern "C" fn bae_dsp_set(d: *mut Dsp, fs: f32, s: *const bae_setting
     0
 }
 
-/// Whether going from `was` to `now` takes a new Dsp: another oversampling, order, or mid/side.
+/// An impulse response from a WAV file's bytes, or null and why in `err`. Any bytes are safe. Allocates.
+#[no_mangle]
+pub unsafe extern "C" fn bae_ir_parse(wav: *const u8, len: usize, err: *mut c_char, err_len: usize) -> *mut Ir {
+    let bytes = if wav.is_null() { &[][..] } else { std::slice::from_raw_parts(wav, len) };
+    match Ir::parse(bytes) {
+        Ok(ir) => Box::into_raw(Box::new(ir)),
+        Err(why) => { write_c(&why, err, err_len); std::ptr::null_mut() }
+    }
+}
+
+/// What it is, for people: "stereo · 48 kHz · 4096 samples (0.09 s)".
+#[no_mangle]
+pub unsafe extern "C" fn bae_ir_info(ir: *const Ir, out: *mut c_char, out_len: usize) {
+    write_c(&ir.as_ref().map_or(String::new(), Ir::info), out, out_len);
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn bae_ir_free(ir: *mut Ir) { if !ir.is_null() { drop(Box::from_raw(ir)); } }
+
+/// After this many samples of silence in, a Dsp's Convolution is silent too (0 without one).
+#[no_mangle]
+pub unsafe extern "C" fn bae_dsp_tail(d: *const Dsp) -> u32 { d.as_ref().map_or(0, |d| d.tail() as u32) }
+
+/// Whether going from `was` to `now` takes a new Dsp: another oversampling, order, mid/side, or response to convolve with.
 #[no_mangle]
 pub unsafe extern "C" fn bae_needs_build(was: *const bae_settings, now: *const bae_settings) -> i32 {
     let (Some(a), Some(b)) = (was.as_ref(), now.as_ref()) else { return 1 };
-    (a.os != b.os || a.order != b.order || a.sat_through != b.sat_through) as i32
+    let conv = |s: &bae_settings| (s.conv_on == 1).then_some((s.conv_channels, s.conv_norm, s.conv_delay, s.conv_length));
+    (a.os != b.os || a.order != b.order || a.sat_through != b.sat_through || conv(a) != conv(b)) as i32
 }
 
 #[no_mangle]
@@ -577,7 +624,7 @@ pub unsafe extern "C" fn bae_preset_format(s: *const bae_settings, out: *mut c_c
 mod ffi_tests {
     use super::*;
 
-    const BAE_SETTINGS_SIZE: usize = 316; // include/bae_ffi.h
+    const BAE_SETTINGS_SIZE: usize = 336; // include/bae_ffi.h
 
     fn parsed(link: &str) -> (bae_settings, Vec<String>) { parse(link).expect("should parse") }
 
