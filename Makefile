@@ -1,6 +1,6 @@
 # eta-bae build (GNU make 3.81, as shipped with macOS). Design: docs/designs/eta-bae.md, items 3 and 9.
 # ponytail: bench and pkg arrive with Phase 5.
-VERSION := 1.1.0
+VERSION := $(shell cat VERSION)
 MACOS    := 14.2
 TARGET   := aarch64-apple-darwin
 MANIFEST := --manifest-path bae-ffi/Cargo.toml
@@ -19,7 +19,7 @@ ffi:
 # The "BAE" output device (a Core Audio HAL plug-in), built like ETA's mac/Driver/build.mk.
 driver: build/BAE.driver
 
-build/BAE.driver: driver/BAEDriver.c driver/Info.plist shared/ring.c shared/ring.h shared/bae_shm.h Makefile   # Makefile: a new VERSION
+build/BAE.driver: driver/BAEDriver.c driver/Info.plist shared/ring.c shared/ring.h shared/bae_shm.h Makefile VERSION
 	rm -rf $@
 	mkdir -p $@/Contents/MacOS
 	sed 's/__VERSION__/$(VERSION)/' driver/Info.plist > $@/Contents/Info.plist
@@ -56,7 +56,7 @@ vpath %.c daemon app shared sender eta-sender/eta-protocol/common eta-sender/lin
 daemon: build/baed
 
 build/obj/eta_send.o: eta-sender/linux/eta-send/main.c
-build/obj/baed.o: Makefile   # a new VERSION
+build/obj/baed.o: Makefile VERSION
 build/obj/baed.o: CFLAGS += -DBAE_VERSION='"$(VERSION)"'
 build/obj/%.o: %.c sender/*.h eta-sender/eta-protocol/common/*.h eta-sender/linux/eta-send/net_tx.h eta-sender/windows/source_drv.h app/*.h shared/*.h
 	mkdir -p build/obj

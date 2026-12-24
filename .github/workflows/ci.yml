@@ -7,9 +7,13 @@ on:
     paths-ignore: ['**.md', 'docs/**']
   pull_request:
     paths-ignore: ['**.md', 'docs/**']
+  workflow_dispatch:
+    inputs:
+      mac: { type: boolean, description: "Also the Mac tests, on GitHub's Mac" }
   workflow_call:   # update-parts.yml tests a newer eta-sender with it
     inputs:
       ref: { type: string }
+      mac: { type: boolean }
 
 permissions:
   contents: read
@@ -20,8 +24,20 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  # Our own Mac has no shellcheck. And with the Mac's job alone, skipped, update-parts.yml would see no passed test
+  # and never hand a newer eta-sender to our Mac.
+  scripts:
+    name: Scripts (Linux)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with: { ref: '${{ inputs.ref }}' }
+      - run: shellcheck -s sh installer/*.sh installer/scripts/postinstall packaging/macos-dmg.sh tests/*.sh   # as in tests/mac.sh
+
   macos:
     name: macOS (arm64)
+    if: inputs.mac || github.event.pull_request.head.repo.fork   # else on our own Mac (ETA's packaging/mac-updates.sh)
+    permissions: { contents: read, statuses: write }
     runs-on: macos-15   # Apple silicon: BAE is arm64 only, and its tests run what they build
     steps:
       - uses: actions/checkout@v5
@@ -34,6 +50,10 @@ jobs:
         run: sh tests/mac.sh
       - name: Install the .pkg, check it runs, uninstall
         run: sudo CI=1 sh tests/install_test.sh dist/eta-bae-*.pkg
+      - name: Record it on the commit
+        if: (success() || failure()) && !github.event.pull_request.head.repo.fork
+        env: { GH_TOKEN: '${{ github.token }}', STATE: "${{ job.status == 'success' && 'success' || 'failure' }}" }
+        run: gh api "repos/$GITHUB_REPOSITORY/statuses/$(git rev-parse HEAD)" -f context=Mac -f state=$STATE -f description="tests/mac.sh on GitHub's Mac" --silent
       - uses: actions/upload-artifact@v4
         with:
           name: eta-bae-macOS

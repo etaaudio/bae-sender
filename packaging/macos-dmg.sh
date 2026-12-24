@@ -10,7 +10,7 @@
 # SPDX-License-Identifier: MPL-2.0
 set -eu
 cd "$(dirname "$0")/.."
-ver=$(sed -n 's/^VERSION *:= *//p' Makefile)
+ver=$(cat VERSION)
 out=$(mkdir -p "${1:-dist}" && cd "${1:-dist}" && pwd)
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
