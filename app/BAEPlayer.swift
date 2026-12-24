@@ -5,6 +5,7 @@
 import AppKit
 import ServiceManagement
 import SwiftUI
+import UniformTypeIdentifiers
 
 // MARK: - BAE's palette (bae/popup.html :root), light and dark
 
@@ -29,10 +30,12 @@ struct Preset: Codable, Identifiable, Equatable { var name: String; var link: St
 let tubes: [(String, String)] = [("300b", "300B"), ("845", "845"), ("6sn7", "6SN7"), ("12au7", "12AU7")]
 let others: [(String, String)] = [("tape", "Tape"), ("vinyl", "Vinyl")]
 let sats: [(String, String)] = [("soft", "Soft"), ("hard", "Hard"), ("asym", "Asymmetric"), ("gentle", "Gentle")]
+/// Convolution's settings, kept on this Mac: like Chrome's, they aren't in preset links. Channels: 0 as in the file, 1 left, 2 right, 3 swapped.
+struct Conv: Codable, Equatable { var on = false, mix = 100.0, trim = 0.0, delay = 0.0, length = 100.0, channels = 0, norm = true }
 /// A Saturator band's shapes, in bae_ffi.h's order (BAE_SHAPE_*).
 let shapes = ["off"] + (sats + tubes + others).map(\.0)
 struct SatBand: Equatable { var shape: String, drive: Double, mix: Double }
-/// The stages by number (BAE_STAGE_*); 4 is Chrome's Convolution, which BAE Player doesn't have yet.
+/// The stages by number (BAE_STAGE_*).
 let stageNames = ["B-Mode", "Harmonics", "Saturator", "Crossfeed", "Convolution", "Gain", "Peak guard"]
 /// Each model's drive and mix for 1% total harmonic at full level, worked out with the BAE extension's
 /// own tubeHarmonics (popup.js HARMONICS_1PCT; keep the two in step).
@@ -72,9 +75,9 @@ final class Model: ObservableObject {
     @Published var fus = 280.0
     @Published var fres = 6.0
     @Published var fsrc = 0.0
+    @Published var conv = (UserDefaults.standard.data(forKey: "conv").flatMap { try? JSONDecoder().decode(Conv.self, from: $0) }) ?? Conv()
     @Published var guardMode = 1   // 0 off, 1 limiter, 2 gain limit
     @Published var gain = UserDefaults.standard.double(forKey: "gain")
-    @Published var os = UserDefaults.standard.object(forKey: "os") as? Int ?? 255
     @Published var name = "Default"
     @Published var presets: [Preset] = []
     @Published var note = ""
@@ -104,7 +107,7 @@ final class Model: ObservableObject {
         changed()
     }
 
-    var anyEffect: Bool { bmOn || harmOn || satOn || xfOn }
+    var anyEffect: Bool { bmOn || harmOn || satOn || xfOn || conv.on }
 
     /// The sound this Mac had: one from 0.3.5 or before is upgraded, kept as it was too ("current-0.3.5"), and told about once.
     private func loadSaved(_ link: String) {
@@ -147,15 +150,9 @@ final class Model: ObservableObject {
         if v != xo[i] { xo[i] = v; changed() }
     }
 
-    /// The stages there are, in order: without Convolution, which keeps its place in links from Chrome.
-    var path: [Int] { order.filter { $0 != 4 } }
     func move(_ stage: Int, by d: Int) {
-        var p = path
-        guard let i = p.firstIndex(of: stage), p.indices.contains(i + d) else { return }
-        guard let a = order.firstIndex(of: stage), let b = order.firstIndex(of: p[i + d]) else { return }
-        p = order
-        p.swapAt(a, b)
-        order = p
+        guard let i = order.firstIndex(of: stage), order.indices.contains(i + d) else { return }
+        order.swapAt(i, i + d)
         changed()
     }
 
@@ -178,9 +175,10 @@ final class Model: ObservableObject {
         s.order = (o[0], o[1], o[2], o[3], o[4], o[5], o[6])
         s.feed = xfOn ? feedCodes[xfMode] ?? 1 : 0
         s.feed_db = Float(fdb); s.feed_hz = Float(fhz); s.feed_us = Float(fus); s.feed_res = Float(fres); s.feed_src = Float(fsrc)
+        s.conv_on = conv.on ? 1 : 0; s.conv_channels = UInt8(conv.channels); s.conv_norm = conv.norm ? 1 : 0
+        s.conv_mix = Float(conv.mix / 100); s.conv_trim = Float(conv.trim); s.conv_delay = Float(conv.delay); s.conv_length = Float(conv.length / 100)
         s.guard = UInt8(guardMode)
         s.gain_db = Float(gain)
-        s.os = UInt8(os)
         bae_settings_set_name(&s, name)
         return s
     }
@@ -231,7 +229,7 @@ final class Model: ObservableObject {
                 guard let self else { return }
                 UserDefaults.standard.set(self.link, forKey: "current")
                 UserDefaults.standard.set(self.gain, forKey: "gain")
-                UserDefaults.standard.set(self.os, forKey: "os")
+                UserDefaults.standard.set(try? JSONEncoder().encode(self.conv), forKey: "conv")
                 DispatchQueue.global(qos: .userInitiated).async {
                     var s = s
                     var h: (Float, Float, Float, Float, Float) = (0, 0, 0, 0, 0)
@@ -814,6 +812,7 @@ struct PlayerView: View {
     @AppStorage("harmOpen") private var harmOpen = true
     @AppStorage("satOpen") private var satOpen = true
     @AppStorage("xfOpen") private var xfOpen = true
+    @AppStorage("convOpen") private var convOpen = false
     @State private var warnedLevel = false
     @State private var askLevel = false
     @State private var askUnpair = false
@@ -854,7 +853,7 @@ struct PlayerView: View {
                     .animation(.easeInOut(duration: 0.25), value: m.toneOn)
                 path.padding(.top, 12)
                 section("Presets", peek: m.name, open: $showPresets) { presets }
-                section("Sound path", peek: m.path == [0, 1, 2, 3, 5, 6] ? "" : "Your own order", open: $showOrder) { soundPath }
+                section("Sound path", peek: m.order == Array(0..<7) ? "" : "Your own order", open: $showOrder) { soundPath }
                 section("Customize", peek: "", open: $showCustomize) {
                     HStack { Text("Open at login"); Spacer(); BAESwitch(on: Binding(get: { m.openAtLogin }, set: { m.setOpenAtLogin($0) })) }.padding(.top, 10)
                 }
@@ -864,6 +863,7 @@ struct PlayerView: View {
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: m.harmOn)
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: m.satOn)
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: m.xfOn)
+            .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: m.conv.on)
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: toneOpen)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in parts.refresh() }
@@ -884,8 +884,8 @@ struct PlayerView: View {
                                   "Drag it from the disk image to the Applications folder, then open it from there to finish installing.")
         case .newerInstalled: ("A newer BAE is installed",
                                "This copy of BAE Player is older than the BAE output and service on this Mac. Open the newer BAE Player, or download the latest, and delete this one.")
-        case .outdated: ("Update BAE's driver and service",
-                         "This BAE Player is newer than the BAE output on this Mac. Updating asks for your password; sound stops for a moment.")
+        case .outdated: ("Finish updating BAE",   // an older baed plays on, and refuses another version's settings
+                         "Your Mac still plays through the older BAE. This version's fixes aren't working yet, and the controls below may do nothing. Update asks for your password; sound stops for a moment.")
         case .ok: ("BAE's background service isn't running",
                    "BAE can't play without it. Repair puts BAE's driver and service in place again and starts them; your settings and pairing stay. It asks for your password; sound stops for a moment.")
         default: ("Install BAE's driver and service",
@@ -956,10 +956,11 @@ struct PlayerView: View {
                     harmonicsCard
                     saturatorCard
                     crossfeedCard
+                    convolutionCard
                 } else {
                     foldedTone
                 }
-                Text(engineNote).foregroundStyle(Color.soft).padding(.leading, 40).padding(.top, 8)
+                Text(engineNote).foregroundStyle(parts.state == .outdated ? Color.asked : Color.soft).padding(.leading, 40).padding(.top, 8)
                 PathCard(lit: sourceLit) {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack {
@@ -994,6 +995,7 @@ struct PlayerView: View {
                             Text("Same as output").tag(1)
                             Text("2× source").tag(2); Text("4× source").tag(4); Text("8× source").tag(8); Text("16× source").tag(16)
                         }.padding(.top, 10)
+                        Text("Aliasing is kept down automatically at any rate.").font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
                         if (engine.outTarget != 0 || engine.processing > 1) && engine.rate > 0 {
                             Text(outRateNote).font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
                         }
@@ -1022,15 +1024,6 @@ struct PlayerView: View {
                                                        : "Lower noise near 20 kHz: about 18 dB at DSD64; little difference from DSD256 up.")
                                 .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
                         }.unused(!(64...1024).contains(engine.outTarget), "Used when the output rate is DSD.")
-                        Group {
-                            Picker("Oversampling", selection: Binding(get: { m.os }, set: { m.os = $0; m.changed() })) {
-                                Text("Auto (\(engine.oversampling(255))x)").tag(255)
-                                Text("Off").tag(0); Text("2x").tag(1); Text("4x").tag(2); Text("8x").tag(3); Text("16x").tag(4)
-                            }.padding(.top, 10)
-                            Text("Room above 20 kHz for the harmonics Harmonics, the Saturator and the peak guard create, so they don't fold back as aliasing. B-Mode, Crossfeed and Gain create none, so they don't need it."
-                                 + (m.os != 255 && engine.oversampling(m.os) < 1 << Int(m.os) ? " Runs at \(engine.oversampling(m.os))x now: at this processing rate more could be too much for a Mac." : ""))
-                                .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
-                        }.unused(!m.toneOn || !(m.harmOn || m.satOn || m.guardMode == 1), "Used when Harmonics, the Saturator or the peak guard is on.")
                     }
                 }
             }
@@ -1111,6 +1104,7 @@ struct PlayerView: View {
     }
 
     private var engineNote: String {
+        if parts.state == .outdated { return "Still the older BAE: press Update above." }
         switch engine.state {
         case .playing: return "Playing through BAE" + (engine.guardDB > 0.05 ? " · peak guard holding back \(String(format: "%.1f", engine.guardDB)) dB" : "")
         case .idle: return "Waiting for apps to play to BAE"
@@ -1129,6 +1123,7 @@ struct PlayerView: View {
             m.harmOn ? ("Harmonics", modelName) : nil,
             m.satOn ? ("Saturator", satText) : nil,
             m.xfOn ? ("Crossfeed", m.xfMode) : nil,
+            m.conv.on ? ("Convolution", engine.irName) : nil,
         ].compactMap { $0 }
         if on.isEmpty {
             PathCard(lit: nil, offWire: true, tapBubble: { toneOpen = true }) {
@@ -1319,6 +1314,46 @@ struct PlayerView: View {
         }
     }
 
+    /// Convolution with a file of one's own (popup.html #convKnobs, ir.html).
+    private var convolutionCard: some View {
+        PathCard(lit: m.conv.on ? .glow : nil, offWire: !m.conv.on, tapBubble: { m.conv.on.toggle(); m.changed() }) {
+            VStack(alignment: .leading, spacing: 0) {
+                effectHeader("Convolution", engine.irName, m.conv.on, open: $convOpen)
+                if convOpen { VStack(alignment: .leading, spacing: 0) {
+                    HStack {
+                        Button(engine.irName.isEmpty ? "Load an impulse response (.wav)…" : "Replace…") {
+                            let p = NSOpenPanel()
+                            p.allowedContentTypes = [.wav]
+                            p.message = "A mono or stereo WAV of up to 10 seconds: a room, or a correction for headphones or speakers."
+                            if p.runModal() == .OK { engine.setIr(p.url) }
+                        }
+                        if !engine.irName.isEmpty { Button("Remove") { engine.setIr(nil); m.conv.on = false; m.changed() } }
+                    }.disabled(engine.state == .paused(.noService)).padding(.top, 10)
+                    if !engine.irError.isEmpty { Text(engine.irError).foregroundStyle(Color.alarm).padding(.top, 6) }
+                    if engine.irName.isEmpty {
+                        Text(m.conv.on ? "Load an impulse response to use Convolution." : "Adds the sound of a room, or corrects headphones or speakers, from a file of yours.").font(.system(size: 12)).foregroundStyle(m.conv.on ? Color.asked : Color.soft).padding(.top, 6)
+                    } else {
+                        Text(engine.irInfo).font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 6)
+                        Knob(label: "Mix", value: $m.conv.mix, range: 0...100, step: 1, format: { "\(Int($0))%" }, onChange: m.changed)
+                        Knob(label: "Output trim", value: $m.conv.trim, range: -24...12, step: 0.5, format: { "\($0.formatted()) dB" }, onChange: m.changed)
+                        Knob(label: "Wet delay", value: $m.conv.delay, range: 0...50, step: 1, format: { "\(Int($0)) ms" }, onChange: m.changed)
+                        Knob(label: "Length", value: $m.conv.length, range: 10...100, step: 1, format: { "\(Int($0))%" }, onChange: m.changed)
+                        Picker("Channels", selection: Binding(get: { m.conv.channels }, set: { m.conv.channels = $0; m.changed() })) {
+                            Text("As in the file").tag(0)
+                            Text("Left channel to both").tag(1)
+                            Text("Right channel to both").tag(2)
+                            Text("Swap left and right").tag(3)
+                        }.fixedSize().padding(.top, 10)
+                        HStack { Text("Normalize"); Spacer(); BAESwitch(on: Binding(get: { m.conv.norm }, set: { m.conv.norm = $0; m.changed() })) }.padding(.top, 10)
+                        Text(m.conv.norm ? "A level that suits reverbs, as in BAE for Chrome. A correction file comes out very quiet: turn this off for one."
+                             : "As loud as the file makes it, 12 dB louder than the music at most.").font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
+                        Text(m.conv.on ? "Convolution is on. It delays the sound by up to 16 ms." : "Convolution is off.").foregroundStyle(m.conv.on ? Color.calm : Color.soft).padding(.top, 8)
+                    }
+                }.opacity(m.conv.on || engine.irName.isEmpty ? 1 : 0.5).transition(.opacity.combined(with: .move(edge: .top))) }
+            }
+        }
+    }
+
     // MARK: Sections below the path
 
     private func section<C: View>(_ title: String, peek: String, open: Binding<Bool>, @ViewBuilder content: () -> C) -> some View {
@@ -1338,7 +1373,7 @@ struct PlayerView: View {
 
     /// The stages' order (popup.js showOrder).
     private var soundPath: some View {
-        let path = m.path, after = path[((path.firstIndex(of: 6) ?? 0) + 1)...].map { stageNames[$0] }
+        let path = m.order, after = path[((path.firstIndex(of: 6) ?? 0) + 1)...].map { stageNames[$0] }
         return VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(path.enumerated()), id: \.element) { i, stage in
                 HStack {

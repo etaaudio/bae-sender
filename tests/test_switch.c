@@ -16,7 +16,7 @@ static void apply(uint32_t fs)
 {
     bae_io_set_settings(io, &s);
     if (!bae_needs_build(&built, &s)) return;
-    bae_build_free(bae_io_publish(io, bae_build_new((float)fs, &s)));
+    bae_build_free(bae_io_publish(io, bae_build_new((float)fs, &s, NULL)));
     built = s;
 }
 

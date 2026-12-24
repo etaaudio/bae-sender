@@ -144,6 +144,11 @@ final class AudioEngine: ObservableObject {
     /// What goes out now: kind 0 PCM, 1 native DSD, 2 DoP; outDSD 64 to 1024, or 0.
     @Published private(set) var outKind = 0
     @Published private(set) var outDSD = 0
+    /// Convolution's response, as baed keeps it: the file's name ("" for none) and what it is.
+    @Published private(set) var irName = ""
+    @Published private(set) var irInfo = ""
+    /// Why the last file couldn't be used.
+    @Published private(set) var irError = ""
     @Published private(set) var activeIface = ""
     @Published private(set) var outRate: Float64 = 0
 
@@ -214,14 +219,35 @@ final class AudioEngine: ObservableObject {
 
     /// One message with its answer: an error goes to `message`.
     private func ask(_ type: String, _ value: String, _ cmd: String) {
+        ask(type, { xpc_dictionary_set_string($0, "value", value) }) { [weak self] err in if let err { self?.message = "\(cmd): \(err)" } }
+    }
+
+    /// A WAV for Convolution, or none. baed checks it, keeps it and says what's wrong; the one in use stays if it can't be used.
+    func setIr(_ url: URL?) {
+        irError = ""
+        var data = Data()
+        if let url {
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            guard size <= Int(BAE_IR_MAX_BYTES) else { irError = "That file is over 16 MB. Use a shorter response."; return }
+            guard let d = try? Data(contentsOf: url), !d.isEmpty else { irError = "Couldn't read that file."; return }
+            data = d
+        }
+        ask("ir", { m in
+            guard let url else { return }
+            xpc_dictionary_set_string(m, "name", url.lastPathComponent)
+            data.withUnsafeBytes { xpc_dictionary_set_data(m, "wav", $0.baseAddress!, $0.count) }
+        }) { [weak self] err in self?.irError = err ?? ""; self?.tick() }
+    }
+
+    private func ask(_ type: String, _ fill: (xpc_object_t) -> Void, _ done: @escaping @MainActor (String?) -> Void) {
         let m = xpc_dictionary_create(nil, nil, 0)
         xpc_dictionary_set_string(m, "type", type)
-        xpc_dictionary_set_string(m, "value", value)
-        xpc_connection_send_message_with_reply(conn, m, DispatchQueue.main) { [weak self] r in
+        fill(m)
+        xpc_connection_send_message_with_reply(conn, m, DispatchQueue.main) { r in
             let err = xpc_get_type(r) != XPC_TYPE_DICTIONARY ? "BAE's background service isn't answering"
                 : xpc_dictionary_get_string(r, "error").map { String(cString: $0) }
                     .map { $0 == "unknown request" ? "BAE's background service is older than BAE Player and doesn't know this setting. Update it with the button at the top, or restart the Mac if there is none." : $0 }
-            MainActor.assumeIsolated { if let err { self?.message = "\(cmd): \(err)" } }
+            MainActor.assumeIsolated { done(err) }
         }
     }
 
@@ -251,6 +277,8 @@ final class AudioEngine: ObservableObject {
             return
         }
         if !pushed { pushed = true; apply(settings); setTone(toneOn); sendIface(); sendOutTarget(); sendKind("filter", filter); sendKind("modulator", modulator); sendKind("proc", processing) }
+        irName = j["ir"] as? String ?? ""
+        irInfo = j["ir_info"] as? String ?? ""
         activeIface = j["active_iface"] as? String ?? ""
         outRate = (j["out_rate"] as? NSNumber)?.doubleValue ?? 0
         stageRate = (j["stage_rate"] as? NSNumber)?.doubleValue ?? 0
@@ -278,9 +306,6 @@ final class AudioEngine: ObservableObject {
 
     /// baed keeps running when BAE Player quits, as etad does when ETA Player quits.
     func shutDown() {}
-
-    /// What a choice of oversampling (0...4, or 255 for Auto) really runs at, at the rate the effects run at.
-    func oversampling(_ os: Int) -> Int { let r = outRate > 0 ? outRate : rate; return r > 0 ? 1 << Int(bae_os_used(UInt32(r), UInt8(clamping: os))) : 1 }
 }
 
 /// What EtaPanel (ETA Player's settings, build/EtaPanel.swift) talks to: baed here, etad in ETA Player.
