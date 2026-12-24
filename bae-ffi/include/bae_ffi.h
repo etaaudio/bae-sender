@@ -40,7 +40,7 @@ typedef struct {
     float   feed_res;
     float   feed_src;
     uint8_t guard;              /* 0 off, 1 limiter, 2 gain limit */
-    uint8_t os;                 /* log2 oversampling 0..4 (1x..16x), or BAE_OS_AUTO; not in preset links */
+    uint8_t os;                 /* log2 oversampling 0..4 (1x..16x), or BAE_OS_AUTO, which baed always uses: the others are for tests */
     char    name[BAE_NAME_BYTES]; /* NUL-terminated UTF-8 */
     uint8_t bell;               /* B-Mode's mode: 0 the shelf, 1 the notch (added in 0.2, after name) */
     float   bell_hz;            /* 10..40000 */
