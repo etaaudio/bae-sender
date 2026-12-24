@@ -36,6 +36,9 @@
 #define DEVICE_ID  STATE_DIR "/device_id"
 #define IR_FILE    STATE_DIR "/ir"   /* Convolution's response: its name in IR_NAME bytes, then the WAV as it came */
 #define IR_NAME    256
+#ifndef BAE_VERSION   /* the Makefile's; tests have none */
+#define BAE_VERSION "test"
+#endif
 #define CHUNK      1024   /* largest block the sender hands the effects (source_bae.c) */
 
 /* What baed keeps between runs. */
@@ -554,6 +557,6 @@ int main(void)
     });
     dispatch_resume(t);
     dispatch_async(mq, ^{ restart_sender(); });
-    fprintf(stderr, "baed: running; network %s\n", st.iface[0] ? st.iface : "(not set yet: BAE Player sets it)");
+    fprintf(stderr, "baed: running; version " BAE_VERSION "; network %s\n", st.iface[0] ? st.iface : "(not set yet: BAE Player sets it)");
     dispatch_main();
 }
