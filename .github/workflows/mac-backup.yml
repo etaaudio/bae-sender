@@ -1,0 +1,42 @@
+name: Mac backup
+
+# The Mac tests run on our own Mac (ETA's packaging/mac-updates.sh), which leaves the status "Mac" on the commit it
+# tested. Once an hour, this has GitHub's Mac test what still has none after 2 hours: main, our own open pull requests
+# and a waiting update of the parts. It also moves main to an update that passed there.
+# The same file in every ETA project with Mac tests (eta-protocol, eta-sender, ETA, BAE Sender).
+on:
+  schedule: [{ cron: '37 * * * *' }]
+  workflow_dispatch:
+
+permissions:
+  contents: write        # move main
+  actions: write         # start ci.yml
+  pull-requests: read
+  statuses: read
+
+concurrency: mac-backup
+
+jobs:
+  look:
+    name: Look for commits without a Mac test
+    runs-on: ubuntu-latest
+    env: { GH_TOKEN: '${{ github.token }}', R: '${{ github.repository }}' }
+    steps:
+      - run: |
+          head() { gh api "repos/$R/git/ref/heads/$1" -q .object.sha 2>/dev/null | grep -xE '[0-9a-f]{40}' || true; }
+          mac() { gh api "repos/$R/commits/$1/status" -q '[.statuses[]|select(.context=="Mac")][0].state // ""'; }
+          main=$(head main) up=$(head update-parts-mac)
+          if [ -n "$up" ] && [ "$(mac "$up")" = success ] && [ "$(gh api "repos/$R/commits/$up" -q '.parents[0].sha')" = "$main" ]; then
+            gh api -X PATCH "repos/$R/git/refs/heads/main" -f sha="$up" --silent   # refused if it isn't a plain step forward
+            gh api -X DELETE "repos/$R/git/refs/heads/update-parts-mac" --silent
+            echo "main is now $up"; exit 0
+          fi
+          { echo "main $main"; [ -z "$up" ] || echo "update-parts-mac $up"
+            gh api "repos/$R/pulls?state=open&per_page=100" -q '.[]|select(.head.repo.full_name==.base.repo.full_name)|"\(.head.ref) \(.head.sha)"'
+          } | while read -r branch sha; do
+            [ -z "$(mac "$sha")" ] || continue
+            [ $(($(date +%s) - $(date -d "$(gh api "repos/$R/commits/$sha" -q .commit.committer.date)" +%s))) -gt 7200 ] || continue
+            [ "$(gh api "repos/$R/actions/workflows/ci.yml/runs?event=workflow_dispatch&head_sha=$sha" -q .total_count)" = 0 ] || continue   # asked already
+            echo "$branch $sha: on GitHub's Mac"
+            gh workflow run ci.yml --repo "$R" --ref "$branch" -f mac=true || true   # an old branch whose ci.yml doesn't know it
+          done
