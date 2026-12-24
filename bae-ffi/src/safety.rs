@@ -14,6 +14,8 @@ pub const SUB_MAX_DB: f64 = -40.0; // dBFS, the loudest of 1..=15 Hz
 pub const JUMP_SUB_MAX_DB: f64 = -20.0; // dBFS peak below about 5 Hz while a setting changes
 pub const STEP_MAX: f64 = 3.0; // the largest sample-to-sample step then, against the 50 Hz tone's own
 
+pub const LOUDNESS_MAX_DB: f64 = 0.5; // a saturator against the clean sound, at -14 dBFS RMS
+
 fn db(x: f64) -> f64 { 20.0 * (x.abs() + 1e-12).log10() }
 
 pub fn styles() -> Vec<(&'static str, Harm)> {
@@ -115,7 +117,7 @@ fn change(fs: f32, a: &Settings, b: &Settings) -> (f64, f64) {
         if i > n - 480 { top = top.max(q.abs()) }
     }
     let step = |r: std::ops::Range<usize>| out[r].windows(2).map(|w| (w[1] - w[0]).abs() as f64).fold(0.0, f64::max);
-    let own = step(n / 2..n - 480).max(step(n + n / 2..2 * n - 480));
+    let own = step(n / 2..n - 480).max(step(n + n / 2..2 * n - 480)).max(0.01); // 0.01: a full-scale 75 Hz tone's; less is no jump
     (db(top), step(n - 480..n + n / 4) / own)
 }
 
@@ -246,4 +248,66 @@ fn safety_level_is_flat() {
             assert!(off.abs() < 0.01, "{hz} Hz at {fs}, {}x: {off:+.3} dB", 1 << os);
         }
     }
+}
+
+// Loudness (ITU-R BS.1770's weighting at 48 kHz, one channel, no gate) in dB, and the peak, of one second after one.
+fn loudness(x: &[f32]) -> (f64, f64) {
+    let (mut a, mut b) = ([0.0f64; 4], [0.0f64; 4]);
+    let (mut sum, mut peak) = (0.0, 0.0f64);
+    for (i, &v) in x.iter().enumerate() {
+        let u = v as f64;
+        let y = 1.53512485958697 * u - 2.69169618940638 * a[0] + 1.19839281085285 * a[1] + 1.69065929318241 * a[2] - 0.73248077421585 * a[3];
+        a = [u, a[0], y, a[2]];
+        let z = y - 2.0 * b[0] + b[1] + 1.99004745483398 * b[2] - 0.99007225036621 * b[3];
+        b = [y, b[0], z, b[2]];
+        if i >= 48000 { sum += z * z; peak = peak.max(u.abs()) }
+    }
+    (10.0 * (sum / (x.len() - 48000) as f64).log10(), db(peak))
+}
+
+// Pink noise, about as music spreads over the pitches, at `rms` dBFS, peaks held to full scale.
+fn pink(rms: f64) -> Vec<f32> {
+    let (mut seed, mut b) = (0x2545F4914F6CDD1Du64, [0.0f64; 3]);
+    let x: Vec<f64> = (0..4 * 48000).map(|_| {
+        let w: f64 = (0..12).map(|_| { seed ^= seed << 13; seed ^= seed >> 7; seed ^= seed << 17; (seed >> 11) as f64 / (1u64 << 53) as f64 }).sum::<f64>() - 6.0;
+        b = [0.99765 * b[0] + 0.0990460 * w, 0.963 * b[1] + 0.2965164 * w, 0.57 * b[2] + 1.0526913 * w];
+        b[0] + b[1] + b[2] + 0.1848 * w
+    }).collect();
+    let now = (x.iter().map(|v| v * v).sum::<f64>() / x.len() as f64).sqrt();
+    x.iter().map(|v| (v / now * 10f64.powf(rms / 20.0)).clamp(-1.0, 1.0) as f32).collect()
+}
+
+const SATS: [(&str, Sat); 4] = [("Soft", Sat::Soft), ("Hard", Sat::Hard), ("Asymmetric", Sat::Asym), ("Gentle", Sat::Gentle)];
+
+// How much louder a saturator is than the clean sound, in dB, and the peak in dBFS.
+fn sat_loudness(sat: Sat, drive_db: f32, mix: f32, rms: f64) -> (f64, f64) {
+    let clean = pink(rms);
+    let mut d = Dsp::new(48000.0);
+    d.set(&Settings { harm: Harm::Sat(sat), drive_db, mix, os: 3, ..Settings::default() });
+    d.reset();
+    let (mut l, mut r) = (clean.clone(), clean.clone());
+    d.process(&mut l, &mut r);
+    let (now, peak) = loudness(&l);
+    (now - loudness(&clean).0, peak)
+}
+
+// Drive and Mix change the sound, not how loud it is, at a usual mastered level; and peaks stay under full scale.
+#[test]
+fn safety_saturators_keep_their_loudness() {
+    let mut bad = vec![];
+    for (name, sat) in SATS { for drive in [0.0, 6.0, 12.0, 24.0] { for mix in [0.5, 1.0] {
+        let (off, peak) = sat_loudness(sat, drive, mix, -14.0);
+        if off.abs() > LOUDNESS_MAX_DB || peak > 0.0 { bad.push(format!("{name} +{drive} dB, mix {mix}: {off:+.2} dB, peak {peak:.1}")) }
+    } } }
+    assert!(bad.is_empty(), "{bad:#?}");
+}
+
+#[test]
+#[ignore]
+fn loudness_table() {
+    println!("| Drive | Mix | quiet, -24 dBFS | usual, -14 | loud, -8 | highest peak |\n|---|---|---|---|---|---|");
+    for (name, sat) in SATS { for drive in [0.0, 6.0, 12.0, 24.0] { for mix in [0.5, 1.0] {
+        let v = [-24.0, -14.0, -8.0].map(|rms| sat_loudness(sat, drive, mix, rms));
+        println!("| {name} +{drive} dB | {:.0}% | {:+.1} | {:+.1} | {:+.1} | {:.1} |", mix * 100.0, v[0].0, v[1].0, v[2].0, v.iter().fold(-99f64, |m, x| m.max(x.1)));
+    } } }
 }
