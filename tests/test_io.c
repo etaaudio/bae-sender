@@ -75,11 +75,11 @@ int main(void)
     assert(old);
     bae_build_free(old);
 
-    /* 5. Exact silence in gives exact silence out within 50 ms, effects' tails and all. */
+    /* 5. Exact silence in gives exact silence out within 0.5 s, effects' tails and all. */
     static float silence[2 * FS];
     run(io, in, out, FS / 4);
-    run(io, silence, out, FS / 4);
-    for (int i = FS / 20 + B; i < FS / 4; i++) assert(out[2 * i] == 0.0f && out[2 * i + 1] == 0.0f);
+    run(io, silence, out, FS);
+    for (int i = FS / 2 + B; i < FS; i++) assert(out[2 * i] == 0.0f && out[2 * i + 1] == 0.0f);
 
     /* 6. Tone off: fades to dry within 20 ms, then output equals input; faded_out reports it. */
     bae_io_set_on(io, 0);
@@ -125,6 +125,21 @@ int main(void)
     assert(bae_preset_parse("#v=1&n=T&tube=300b", &s, msg, sizeof msg) == 0);
     bae_harmonics_percent(&s, h);
     assert(h[0] > h[1] && h[0] > 0.1f);
+
+    /* 11. Bad input (not-a-number, infinity, absurd levels) never comes out, and the sound after it is as before. */
+    sine(in, FS, 1000, 0.5f);
+    for (int on = 0; on < 2; on++) {
+        bae_io_set_on(io, on);
+        run(io, in, out, FS / 4);
+        run(io, in, ref, FS / 4);
+        static float bad[2 * B];
+        for (int i = 0; i < 2 * B; i++) bad[i] = i % 4 == 0 ? NAN : i % 4 == 1 ? INFINITY : i % 4 == 2 ? -1e30f : 0.1f;
+        run(io, bad, out, B);
+        for (int i = 0; i < 2 * B; i++) assert(fabsf(out[i]) <= (on ? 1.0f : 8.0f));
+        run(io, in, out, FS); run(io, in, out, FS); run(io, in, out, FS);
+        run(io, in, out, FS / 4);
+        for (int i = 0; i < FS / 2; i++) assert(fabsf(out[i] - ref[i]) < 1e-3f);
+    }
 
     bae_io_destroy(io);
     puts("test_io: ok");

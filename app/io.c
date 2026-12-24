@@ -154,11 +154,15 @@ static void retire(bae_io *io)
     if (atomic_compare_exchange_strong(&io->retired, &expect, io->to_retire)) io->to_retire = NULL;
 }
 
+/* An app can send anything: not-a-number would stay in the effects' filters for good, and a wild value is as loud.
+ * +18 dBFS is more than any app means to send. */
+static float sane(float x) { return x >= -8.0f && x <= 8.0f ? x : x > 8.0f ? 8.0f : x < -8.0f ? -8.0f : 0.0f; }
+
 static void chunk(bae_io *io, const float *in, float *out, uint32_t n, uint32_t fs)
 {
     float peak = 0;
     for (uint32_t i = 0; i < n; i++) {
-        io->dl[i] = in[2 * i]; io->dr[i] = in[2 * i + 1];
+        io->dl[i] = sane(in[2 * i]); io->dr[i] = sane(in[2 * i + 1]);
         peak = fmaxf(peak, fmaxf(fabsf(io->dl[i]), fabsf(io->dr[i])));
     }
     store_max_f(&io->in_bits, peak);
@@ -193,7 +197,7 @@ static void chunk(bae_io *io, const float *in, float *out, uint32_t n, uint32_t 
     float step = 1.0f / (0.02f * (float)fs);
     int silent_in = peak == 0.0f;
     io->silent = silent_in ? io->silent + n : 0;
-    int zeros = io->silent >= fs / 20;   /* 50 ms of exact silence in: exact silence out */
+    int zeros = io->silent >= fs / 2;   /* 0.5 s of exact silence in: exact silence out. The effects' tails are over by then (safety.rs) */
     for (uint32_t i = 0; i < n; i++) {
         io->g += io->g < target ? fminf(step, target - io->g) : -fminf(step, io->g - target);
         float l = io->dl[i], r = io->dr[i];
