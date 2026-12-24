@@ -3,7 +3,7 @@
 // 20 Hz that BAE makes itself, peaks, jumps when a setting changes, bad input. The tests' signals have nothing below
 // 20 Hz (the changes excepted), so what is there is BAE's.   cargo test --release safety
 // The table in docs/sound-checks.md:  cargo test --release safety_table -- --ignored --nocapture
-use crate::dsp::{Dsp, Feed, Harm, Sat, Settings};
+use crate::dsp::{Band, Dsp, Feed, Guard, Sat, Settings, Shape, Stage, Through, STAGES};
 use std::f64::consts::PI;
 
 // The limits. On an amp that swings 40 V (100 W into 8 ohms) -55 dBFS is 0.07 V: an amp's own offset, where
@@ -14,18 +14,32 @@ pub const SUB_MAX_DB: f64 = -40.0; // dBFS, the loudest of 1..=15 Hz
 pub const JUMP_SUB_MAX_DB: f64 = -20.0; // dBFS peak below about 5 Hz while a setting changes
 pub const STEP_MAX: f64 = 3.0; // the largest sample-to-sample step then, against the 50 Hz tone's own
 
-pub const LOUDNESS_MAX_DB: f64 = 0.5; // a saturator against the clean sound, at -14 dBFS RMS
+pub const LOUDNESS_MAX_DB: f64 = 0.6; // as in Chrome, whose maths this is: the Saturator against the clean sound, at -14 dBFS RMS
 
 fn db(x: f64) -> f64 { 20.0 * (x.abs() + 1e-12).log10() }
 
-pub fn styles() -> Vec<(&'static str, Harm)> {
-    vec![("Off", Harm::Off), ("300B", Harm::Tube(0)), ("845", Harm::Tube(1)), ("6SN7", Harm::Tube(2)), ("12AU7", Harm::Tube(3)),
-        ("Tape", Harm::Tube(4)), ("Vinyl", Harm::Tube(5)), ("Custom", Harm::Custom), ("Soft", Harm::Sat(Sat::Soft)),
-        ("Hard", Harm::Sat(Sat::Hard)), ("Asymmetric", Harm::Sat(Sat::Asym)), ("Gentle", Harm::Sat(Sat::Gentle))]
+pub const DRIVE: f32 = 12.0; // the most there is
+
+fn bands(shape: Shape, drive_db: f32, mix: f32) -> Settings {
+    Settings { sat: true, bands: [Band { shape, drive_db, mix }; 3], ..Settings::default() }
 }
+const SATS: [(&str, Sat); 4] = [("Soft", Sat::Soft), ("Hard", Sat::Hard), ("Asymmetric", Sat::Asym), ("Gentle", Sat::Gentle)];
+
+// Each style at full drive: Harmonics' tubes, the Saturator with one shape in all three bands, and both stages at once.
+pub fn styles() -> Vec<(&'static str, Settings)> {
+    let tube = |t| Settings { harm: Some(t), drive_db: DRIVE, ..Settings::default() };
+    let mut v = vec![("Off", Settings::default())];
+    v.extend(["300B", "845", "6SN7", "12AU7", "Tape", "Vinyl"].into_iter().enumerate().map(|(i, n)| (n, tube(i))));
+    v.extend(SATS.map(|(n, s)| (n, bands(Shape::Sat(s), DRIVE, 1.0))));
+    v.push(("845 bands", bands(Shape::Tube(1), DRIVE, 1.0)));
+    v.push(("845 + Asym.", Settings { harm: Some(1), drive_db: DRIVE, ..bands(Shape::Sat(Sat::Asym), DRIVE, 1.0) }));
+    v
+}
+fn drive(s: Settings, db: f32) -> Settings { Settings { drive_db: db, bands: s.bands.map(|b| Band { drive_db: db, ..b }), ..s } }
+fn mix(s: Settings, mix: f32) -> Settings { Settings { mix, bands: s.bands.map(|b| Band { mix, ..b }), ..s } }
 
 // 0: 50 Hz. 1: 60 + 67 Hz (their difference is 7 Hz). 2: a narrow 100 Hz pulse without its mean, as lopsided as
-// music gets. 3: 1000 + 1007 Hz, through the saturators' high-pass.
+// music gets. 3: 1000 + 1007 Hz.
 fn signal(kind: usize, t: f64) -> f64 {
     let s = |f: f64| (2.0 * PI * f * t).sin();
     match kind {
@@ -43,7 +57,8 @@ fn measure(fs: f32, s: &Settings, kind: usize) -> (f64, f64, f64) {
     d.reset();
     let n = fs as usize;
     let mut l: Vec<f32> = (0..3 * n).map(|i| signal(kind, i as f64 / fs as f64) as f32).collect();
-    let mut r = l.clone();
+    // one channel turned over for the side: all of it goes through there, and as much stays in the output's left
+    let mut r: Vec<f32> = l.iter().map(|&v| if s.through == Through::Side { -v } else { v }).collect();
     for (a, b) in l.chunks_mut(512).zip(r.chunks_mut(512)) { d.process(a, b) }
     assert!(l.iter().chain(&r).all(|v| v.is_finite()));
     let peak = l.iter().fold(0f32, |m, v| m.max(v.abs())) as f64;
@@ -59,25 +74,27 @@ fn measure(fs: f32, s: &Settings, kind: usize) -> (f64, f64, f64) {
     (db(bin(0)), db((1..=15).map(bin).fold(0.0, f64::max)), db(peak))
 }
 
-fn extremes(harm: Harm) -> Vec<Settings> {
-    let sat = matches!(harm, Harm::Sat(_));
-    let top = if sat { 24.0 } else { 5.0 };
-    let base = Settings { harm, drive_db: top, hp_hz: 60.0, levels: [-10.0; 5], bmode_hz: 60.0, ..Settings::default() };
-    let mut v = vec![base, Settings { drive_db: 0.0, ..base }, Settings { mix: 0.4, ..base },
-        Settings { gain_db: 20.0, ..base }, Settings { gain_db: 20.0, guard: false, ..base },
-        Settings { bmode: true, bmode_db: 12.0, ..base }, Settings { bmode: true, bmode_db: -12.0, feed: Feed::Strong, ..base }];
-    if sat { v.push(Settings { hp_hz: 1200.0, ..base }) }
+fn extremes(full: Settings) -> Vec<Settings> {
+    let base = Settings { bmode_hz: 60.0, ..full };
+    let mut v = vec![base, drive(base, 0.0), mix(base, 0.4),
+        Settings { gain_db: 20.0, ..base }, Settings { gain_db: 20.0, guard: Guard::Off, ..base },
+        Settings { bmode: true, bmode_db: 12.0, ..base }, Settings { bmode: true, bmode_db: -12.0, feed: Feed::Strong, ..base },
+        Settings { gain_db: 20.0, bmode: true, guard: Guard::Cap, ..base },
+        Settings { gain_db: 12.0, bmode: true, feed: Feed::Light, order: reversed(), ..base }];
+    if base.sat { v.extend([Settings { xo: [60.0, 1000.0], ..base }, Settings { xo: [1000.0, 10000.0], ..base },
+        Settings { through: Through::Mid, ..base }, Settings { through: Through::Side, gain_db: 20.0, ..base }]) }
     v
 }
+fn reversed() -> [Stage; 7] { let mut o = STAGES; o.reverse(); o }
 
 fn os_at(fs: f32) -> usize { crate::os_for_rate(fs) }
 
 #[test]
 fn safety_dc_and_below_20_hz() {
     let bad: Vec<String> = std::thread::scope(|on| {
-        let each: Vec<_> = styles().into_iter().map(|(name, harm)| on.spawn(move || {
+        let each: Vec<_> = styles().into_iter().map(|(name, style)| on.spawn(move || {
             let mut bad = vec![];
-            for (n, s) in extremes(harm).into_iter().enumerate() {
+            for (n, s) in extremes(style).into_iter().enumerate() {
                 for &fs in if n == 0 { &[48000.0, 192000.0, 768000.0][..] } else { &[48000.0][..] } {
                     for kind in 0..4 {
                         let (dc, sub, peak) = measure(fs, &Settings { os: os_at(fs), ..s }, kind);
@@ -122,19 +139,21 @@ fn change(fs: f32, a: &Settings, b: &Settings) -> (f64, f64) {
 }
 
 fn changes() -> Vec<(String, Settings, Settings)> {
-    let loud = |harm| Settings { harm, drive_db: 24.0, hp_hz: 60.0, ..Settings::default() };
     let mut v = vec![];
-    for (an, a) in styles() { for (bn, b) in styles() { if a != b { v.push((format!("{an} to {bn}"), loud(a), loud(b))) } } }
-    let s = loud(Harm::Sat(Sat::Asym));
-    let c = loud(Harm::Tube(1));
+    for (an, a) in styles() { for (bn, b) in styles() { if a != b { v.push((format!("{an} to {bn}"), a, b)) } } }
+    let s = bands(Shape::Sat(Sat::Asym), DRIVE, 1.0);
+    let c = Settings { harm: Some(1), drive_db: DRIVE, ..Settings::default() };
+    let one = |i: usize, shape| { let mut b = s.bands; b[i].shape = shape; Settings { bands: b, ..s } };
     let bm = Settings { bmode: true, bmode_db: 12.0, bmode_hz: 60.0, bell_hz: 60.0, bell_db: 10.0, ..Settings::default() };
-    for (n, a, b) in [("drive", s, Settings { drive_db: 0.0, ..s }), ("mix", s, Settings { mix: 0.0, ..s }), ("high-pass", s, Settings { hp_hz: 1200.0, ..s }),
-        ("845 drive", Settings { drive_db: 5.0, ..c }, Settings { drive_db: 0.0, ..c }),
+    for (n, a, b) in [("drive", s, drive(s, 0.0)), ("mix", s, mix(s, 0.0)), ("crossovers", Settings { xo: [60.0, 1000.0], ..s }, Settings { xo: [1000.0, 10000.0], ..s }),
+        ("bass band", one(0, Shape::Off), s), ("mid band to a tube", s, one(1, Shape::Tube(0))), ("treble band", s, one(2, Shape::Sat(Sat::Hard))),
+        ("845 drive", c, Settings { drive_db: 0.0, ..c }),
         ("gain", Settings { gain_db: -20.0, ..s }, Settings { gain_db: 20.0, ..s }),
         ("crossfeed", Settings { feed: Feed::Mono, ..s }, Settings { feed: Feed::Light, ..s }),
         ("crossfeed kind", Settings { feed: Feed::Custom, feed_us: 100.0, feed_hz: 2000.0, ..c }, Settings { feed: Feed::Strong, ..c }),
         ("B-Mode level", bm, Settings { bmode_db: -12.0, ..bm }), ("shelf to notch", bm, Settings { bell: true, ..bm }),
-        ("guard", Settings { gain_db: 12.0, ..s }, Settings { gain_db: 12.0, guard: false, ..s })] {
+        ("guard", Settings { gain_db: 12.0, ..s }, Settings { gain_db: 12.0, guard: Guard::Off, ..s }),
+        ("guard to gain limit", Settings { gain_db: 12.0, bmode: true, ..s }, Settings { gain_db: 12.0, bmode: true, guard: Guard::Cap, ..s })] {
         v.push((n.into(), a, b));
         v.push((format!("{n}, back"), b, a));
     }
@@ -154,8 +173,8 @@ fn safety_changes_leave_no_thump() {
 #[test]
 fn safety_start_and_stop() {
     let fs = 48000.0;
-    for (name, harm) in styles() {
-        for s in extremes(harm) {
+    for (name, style) in styles() {
+        for s in extremes(style) {
             let mut d = Dsp::new(fs);
             d.set(&s);
             d.reset();
@@ -177,10 +196,10 @@ fn safety_start_and_stop() {
 #[ignore]
 fn safety_table() {
     println!("| Style, full drive | DC | below 20 Hz | DC, gain +20 dB | below 20 Hz, gain +20 dB |\n|---|---|---|---|---|");
-    for (name, harm) in styles() {
+    for (name, style) in styles() {
         let (mut dc, mut sub) = (-240.0f64, -240.0f64);
         let mut usual = (-240.0f64, -240.0f64);
-        for s in extremes(harm) { for kind in 0..4 {
+        for s in extremes(style) { for kind in 0..4 {
             let m = measure(48000.0, &s, kind);
             dc = dc.max(m.0); sub = sub.max(m.1);
             if s.gain_db == 0.0 { usual = (usual.0.max(m.0), usual.1.max(m.1)) }
@@ -188,8 +207,8 @@ fn safety_table() {
         println!("| {name} | {:.0} | {:.0} | {dc:.0} | {sub:.0} |", usual.0, usual.1);
     }
     for fs in [192000.0, 768000.0, 1536000.0] {
-        for (name, harm) in [("Soft", Harm::Sat(Sat::Soft)), ("300B", Harm::Tube(0))] {
-            let s = Settings { bmode: true, bmode_hz: 20.0, ..extremes(harm)[0] };
+        for (name, style) in styles().into_iter().filter(|s| ["Soft", "300B"].contains(&s.0)) {
+            let s = Settings { bmode: true, bmode_hz: 20.0, ..style };
             let w = (0..4).map(|k| measure(fs, &Settings { os: os_at(fs), ..s }, k)).fold((-240.0f64, -240.0f64), |a, m| (a.0.max(m.0), a.1.max(m.1)));
             println!("| {name} with B-Mode, processed at {} kHz | {:.0} | {:.0} |", fs / 1000.0, w.0, w.1);
         }
@@ -202,10 +221,10 @@ fn safety_table() {
 }
 
 // How loud each bass note comes out against 1 kHz through the same style, dB.
-fn bass(harm: Harm, drive_db: f32, hz: f64) -> f64 {
+fn bass(style: Settings, hz: f64) -> f64 {
     let level = |hz: f64| {
         let mut d = Dsp::new(48000.0);
-        d.set(&Settings { harm, drive_db, hp_hz: 20.0, guard: false, gain_db: -12.0, ..Settings::default() });
+        d.set(&Settings { guard: Guard::Off, gain_db: -12.0, ..style });
         d.reset();
         let mut l: Vec<f32> = (0..144000).map(|i| (0.9 * (2.0 * PI * hz * i as f64 / 48000.0).sin()) as f32).collect();
         let mut r = l.clone();
@@ -217,36 +236,55 @@ fn bass(harm: Harm, drive_db: f32, hz: f64) -> f64 {
     level(hz) - level(1000.0)
 }
 
-// A tube model treats every note alike: taking the rumble out may not make bass louder or quieter. (The saturators
-// work above their own high-pass, so bass differs there by design.)
+// A tube model treats every note alike: taking the rumble out may not make bass louder or quieter. (The Saturator's
+// bass has a band of its own, so there it differs by design.)
 #[test]
 fn safety_bass_keeps_its_level() {
-    for (name, harm) in styles().into_iter().filter(|(_, h)| !matches!(h, Harm::Sat(_))) {
+    for (name, style) in styles().into_iter().filter(|(_, s)| !s.sat) {
         for hz in [30.0, 50.0, 80.0] {
-            let d = bass(harm, 5.0, hz);
+            let d = bass(style, hz);
             println!("{name} {hz} Hz {d:+.2}");
             assert!(d.abs() < 0.3, "{name}: {hz} Hz comes out {d:+.2} dB against 1 kHz");
         }
     }
 }
 
-// With nothing to bend, Harmonics and the guard add no level at any pitch: a style at 0% mix, at every oversampling.
+// With nothing to bend, Harmonics, the Saturator and the guard add no level at any pitch, whatever the crossovers and
+// whichever of left, right, mid and side goes through: 0% mix, at every oversampling.
 #[test]
 fn safety_level_is_flat() {
     for (fs, os) in (0..=4).flat_map(|os| [(44100.0f64, os), (48000.0, os), (96000.0, os)]) {
-        for hz in [50.0, 200.0, 1000.0, 3000.0, 6000.0, 10000.0, 15000.0, 18000.0] {
-            let n = fs as usize;
+        for (i, hz) in [50.0, 200.0, 1000.0, 3000.0, 6000.0, 10000.0, 15000.0, 18000.0].into_iter().enumerate() {
+            let n = fs as usize / 2;
             let mut d = Dsp::new(fs as f32);
-            d.set(&Settings { harm: Harm::Tube(0), mix: 0.0, os, ..Settings::default() });
+            let through = [Through::Stereo, Through::Mid, Through::Side][i % 3];
+            d.set(&mix(Settings { harm: Some(0), xo: [[60.0, 1000.0], [250.0, 2500.0], [1000.0, 10000.0]][(i + os) % 3], through, os, ..bands(Shape::Tube(2), 0.0, 0.0) }, 0.0));
             d.reset();
             let mut l: Vec<f32> = (0..2 * n).map(|i| (0.1 * (2.0 * PI * hz * i as f64 / fs).sin()) as f32).collect();
-            let mut r = l.clone();
+            let mut r: Vec<f32> = l.iter().map(|v| 0.3 * v).collect();
             d.process(&mut l, &mut r);
-            let (mut re, mut im) = (0.0, 0.0);
-            for (i, v) in l[n..].iter().enumerate() { let p = 2.0 * PI * hz * i as f64 / fs; re += *v as f64 * p.cos(); im += *v as f64 * p.sin(); }
-            let off = db((re * re + im * im).sqrt() * 20.0 / n as f64);
-            assert!(off.abs() < 0.01, "{hz} Hz at {fs}, {}x: {off:+.3} dB", 1 << os);
+            for (out, was) in [(&l, 0.1), (&r, 0.03)] {
+                let (mut re, mut im) = (0.0, 0.0);
+                for (i, v) in out[n..].iter().enumerate() { let p = 2.0 * PI * hz * i as f64 / fs; re += *v as f64 * p.cos(); im += *v as f64 * p.sin(); }
+                let off = db((re * re + im * im).sqrt() * 2.0 / was / n as f64);
+                assert!(off.abs() < 0.01, "{hz} Hz at {fs}, {}x, {through:?}: {off:+.3} dB", 1 << os);
+            }
         }
+    }
+}
+
+// The gain limit: gain stays at 0 dB or below and B-Mode makes all the room it can need, so nothing reaches the last limiter.
+#[test]
+fn gain_limit_needs_no_limiter() {
+    for gain_db in [20.0, -6.0] {
+        let mut d = Dsp::new(48000.0);
+        d.set(&Settings { gain_db, bmode: true, bmode_hz: 60.0, guard: Guard::Cap, ..Settings::default() });
+        d.reset();
+        let clean: Vec<f32> = (0..96000).map(|i| (2.0 * PI * 30.0 * i as f64 / 48000.0).sin() as f32).collect();
+        let (mut l, mut r) = (clean.clone(), clean);
+        d.process(&mut l, &mut r);
+        let peak = l[48000..].iter().fold(0f32, |m, v| m.max(v.abs())) as f64;
+        assert!(db(peak) < gain_db.min(0.0) as f64 && db(peak) > gain_db.min(0.0) as f64 - 2.0 && d.guard_db() == 0.0, "{gain_db}: {:.2}", db(peak));
     }
 }
 
@@ -277,13 +315,11 @@ fn pink(rms: f64) -> Vec<f32> {
     x.iter().map(|v| (v / now * 10f64.powf(rms / 20.0)).clamp(-1.0, 1.0) as f32).collect()
 }
 
-const SATS: [(&str, Sat); 4] = [("Soft", Sat::Soft), ("Hard", Sat::Hard), ("Asymmetric", Sat::Asym), ("Gentle", Sat::Gentle)];
-
-// How much louder a saturator is than the clean sound, in dB, and the peak in dBFS.
+// How much louder the Saturator with one shape in every band is than the clean sound, in dB, and the peak in dBFS.
 fn sat_loudness(sat: Sat, drive_db: f32, mix: f32, rms: f64) -> (f64, f64) {
     let clean = pink(rms);
     let mut d = Dsp::new(48000.0);
-    d.set(&Settings { harm: Harm::Sat(sat), drive_db, mix, os: 3, ..Settings::default() });
+    d.set(&Settings { os: 3, ..bands(Shape::Sat(sat), drive_db, mix) });
     d.reset();
     let (mut l, mut r) = (clean.clone(), clean.clone());
     d.process(&mut l, &mut r);
@@ -295,7 +331,7 @@ fn sat_loudness(sat: Sat, drive_db: f32, mix: f32, rms: f64) -> (f64, f64) {
 #[test]
 fn safety_saturators_keep_their_loudness() {
     let mut bad = vec![];
-    for (name, sat) in SATS { for drive in [0.0, 6.0, 12.0, 24.0] { for mix in [0.5, 1.0] {
+    for (name, sat) in SATS { for drive in [0.0, 6.0, 12.0] { for mix in [0.5, 1.0] {
         let (off, peak) = sat_loudness(sat, drive, mix, -14.0);
         if off.abs() > LOUDNESS_MAX_DB || peak > 0.0 { bad.push(format!("{name} +{drive} dB, mix {mix}: {off:+.2} dB, peak {peak:.1}")) }
     } } }
@@ -306,7 +342,7 @@ fn safety_saturators_keep_their_loudness() {
 #[ignore]
 fn loudness_table() {
     println!("| Drive | Mix | quiet, -24 dBFS | usual, -14 | loud, -8 | highest peak |\n|---|---|---|---|---|---|");
-    for (name, sat) in SATS { for drive in [0.0, 6.0, 12.0, 24.0] { for mix in [0.5, 1.0] {
+    for (name, sat) in SATS { for drive in [0.0, 6.0, 12.0] { for mix in [0.5, 1.0] {
         let v = [-24.0, -14.0, -8.0].map(|rms| sat_loudness(sat, drive, mix, rms));
         println!("| {name} +{drive} dB | {:.0}% | {:+.1} | {:+.1} | {:+.1} | {:.1} |", mix * 100.0, v[0].0, v[1].0, v[2].0, v.iter().fold(-99f64, |m, x| m.max(x.1)));
     } } }
