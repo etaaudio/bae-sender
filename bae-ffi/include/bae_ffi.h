@@ -62,7 +62,7 @@ float bae_dsp_guard_db(const Dsp *d);
 /* Frees a Dsp. Not on the real-time thread. */
 void  bae_dsp_free(Dsp *d);
 
-/* log2 of the oversampling factor used at fs: 2 below 88.2 kHz, 1 below 176.4 kHz, else 0. */
+/* log2 of the oversampling factor used at fs: 3 below 88.2 kHz, 2 below 176.4 kHz, 1 below 352.8 kHz, else 0. */
 uint32_t bae_os_for_rate(uint32_t fs);
 /* A tube table's (BAE_TUBE_*) 2nd-6th harmonics at full swing: levels (dB below the tone) and phases
    (+1/-1 against harmonics.js's signs). Custom starts from these. 0, or -1 for a bad index. */
