@@ -1,6 +1,6 @@
 # eta-bae build (GNU make 3.81, as shipped with macOS). Design: docs/designs/eta-bae.md, items 3 and 9.
 # ponytail: bench and pkg arrive with Phase 5.
-VERSION := 0.4.0
+VERSION := 0.5.0
 MACOS    := 14.2
 TARGET   := aarch64-apple-darwin
 MANIFEST := --manifest-path bae-ffi/Cargo.toml
@@ -105,6 +105,9 @@ check: $(RLIB)
 	$(CC) -O2 -std=c11 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ibae-ffi/include -Iapp \
 		tests/test_switch.c app/io.c $(RLIB) -framework CoreAudio -o build/test_switch
 	build/test_switch
+	$(CC) -O2 -std=c11 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ibae-ffi/include -Iapp \
+		tests/test_conv.c app/io.c $(RLIB) -framework CoreAudio -o build/test_conv
+	build/test_conv
 	$(CC) -std=c11 -g -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Ishared \
 		tests/test_ring.c shared/ring.c -o build/test_ring
 	build/test_ring

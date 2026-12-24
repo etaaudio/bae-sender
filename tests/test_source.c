@@ -46,7 +46,7 @@ int main(void)
     bae_io_set_rate(io, 48000);
     bae_io_set_on(io, 0);   /* Tone off: what comes out must be what went in */
     bae_io_set_settings(io, &s);
-    bae_build *b = bae_build_new(48000, &s);
+    bae_build *b = bae_build_new(48000, &s, NULL);
     assert(b && !bae_io_publish(io, b));
     bae_src_init(shm, io);
     static const uint32_t pcm[] = { 44100, 48000, 88200, 96000, 176400, 192000 };   /* a DAC like the Eitr 2 */
