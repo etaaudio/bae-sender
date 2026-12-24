@@ -401,10 +401,16 @@ static void on_driver(xpc_connection_t p, xpc_object_t msg)
     xpc_release(r);
 }
 
+/* Why a request was refused: to whoever asked for a reply, else to the log. XPC stops the process for a NULL reply. */
+static void refuse(xpc_object_t r, const char *why)
+{
+    if (r) xpc_dictionary_set_string(r, "error", why);
+    else fprintf(stderr, "baed: refused: %s\n", why);
+}
+
 static void on_app(xpc_connection_t p, xpc_object_t msg)
 {
-    /* settings, tone, iface and unpair come without asking for a reply: r is NULL for them, and
-     * xpc_dictionary_set_* on NULL does nothing. Only status needs one. */
+    /* settings, tone, iface and others come without asking for a reply: r is NULL for them. */
     const char *t = xpc_dictionary_get_string(msg, "type");
     xpc_object_t r = xpc_dictionary_create_reply(msg);
     if (!t) t = "";
@@ -417,7 +423,7 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
         size_t n = 0;
         const void *d = xpc_dictionary_get_data(msg, "settings", &n);
         if (n != sizeof st.s) {
-            xpc_dictionary_set_string(r, "error", "settings: wrong size (BAE Player and baed from different builds?)");
+            refuse(r, "settings: wrong size (BAE Player and baed from different builds?)");
         } else {
             memcpy(&st.s, d, sizeof st.s);
             st.s.os = BAE_OS_AUTO;
@@ -430,7 +436,7 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
         size_t n = 0;
         const uint8_t *wav = xpc_dictionary_get_data(msg, "wav", &n);
         char err[200] = "";
-        if (!take_ir(xpc_dictionary_get_string(msg, "name"), wav, n, err, sizeof err)) xpc_dictionary_set_string(r, "error", err);
+        if (!take_ir(xpc_dictionary_get_string(msg, "name"), wav, n, err, sizeof err)) refuse(r, err);
         else save_ir(wav, n);   /* the timer builds with it */
     } else if (!strcmp(t, "tone")) {
         st.tone = xpc_dictionary_get_bool(msg, "on");
@@ -439,7 +445,7 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
     } else if (!strcmp(t, "iface")) {
         const char *i = xpc_dictionary_get_string(msg, "iface");
         if (!i || !*i || strlen(i) >= sizeof st.iface || strchr(i, '/')) {
-            xpc_dictionary_set_string(r, "error", "bad interface name");
+            refuse(r, "bad interface name");
         } else if (strcmp(i, st.iface)) {
             snprintf(st.iface, sizeof st.iface, "%s", i);
             save();
@@ -465,18 +471,18 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
     } else if (!strcmp(t, "rx_pair") || !strcmp(t, "rx_output") || !strcmp(t, "group")) {
         /* who plays where: administrators, as etad's socket (and unpair) */
         const char *v = xpc_dictionary_get_string(msg, "value");
-        if (!is_admin(p)) xpc_dictionary_set_string(r, "error", "needs an administrator");
-        else if (!strcmp(t, "rx_pair")) { if (is_hex32(v)) bae_sender_rx_pair(v); else xpc_dictionary_set_string(r, "error", "rx_pair: a DEVICE_ID, 32 hex digits"); }
-        else if (!strcmp(t, "rx_output")) { if (clean_list(v, ' ', 1, 4)) bae_sender_rx_output(v); else xpc_dictionary_set_string(r, "error", "rx_output: 1 to 4 ids, space-separated"); }
+        if (!is_admin(p)) refuse(r, "needs an administrator");
+        else if (!strcmp(t, "rx_pair")) { if (is_hex32(v)) bae_sender_rx_pair(v); else refuse(r, "rx_pair: a DEVICE_ID, 32 hex digits"); }
+        else if (!strcmp(t, "rx_output")) { if (clean_list(v, ' ', 1, 4)) bae_sender_rx_output(v); else refuse(r, "rx_output: 1 to 4 ids, space-separated"); }
         else if (clean_list(v, ',', 0, 8)) bae_sender_group(v);
-        else xpc_dictionary_set_string(r, "error", "group: up to 8 receivers, comma-separated");
+        else refuse(r, "group: up to 8 receivers, comma-separated");
     } else if (!strcmp(t, "cycle") || !strcmp(t, "rx_buffer") || !strcmp(t, "autoswitch") || !strcmp(t, "dsd")) {   /* ETA's settings, as its socket takes them */
         const char *v = xpc_dictionary_get_string(msg, "value"), *err = !is_admin(p) ? "needs an administrator" : sender_setting(t, v ? v : "");
-        if (err) xpc_dictionary_set_string(r, "error", err);
+        if (err) refuse(r, err);
     } else if (!strcmp(t, "sender_mode")) {   /* normal, priority or standby; kept */
         const char *v = xpc_dictionary_get_string(msg, "value");
         int m = !v ? -1 : !strcmp(v, "normal") ? 0 : !strcmp(v, "priority") ? 1 : !strcmp(v, "standby") ? 2 : -1;
-        if (m < 0) xpc_dictionary_set_string(r, "error", "sender_mode: normal, priority or standby");
+        if (m < 0) refuse(r, "sender_mode: normal, priority or standby");
         else {
             bae_sender_mode(m);
             atomic_store(&shm->standby, m == 2);
@@ -484,9 +490,9 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
         }
     } else if (!strcmp(t, "unpair")) {
         if (is_admin(p)) bae_sender_unpair();
-        else xpc_dictionary_set_string(r, "error", "needs an administrator");
+        else refuse(r, "needs an administrator");
     } else {
-        xpc_dictionary_set_string(r, "error", "unknown request");
+        refuse(r, "unknown request");
     }
     if (!r) return;
     xpc_connection_send_message(p, r);
