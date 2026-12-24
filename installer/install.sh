@@ -9,6 +9,7 @@ src=${1:?usage: sudo sh install.sh <folder with BAE.driver, baed, com.etaaudio.b
 D=${DESTDIR:-}
 [ -n "$D" ] || [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
 SUPPORT="$D/Library/Application Support/BAE"
+DATA=$SUPPORT/data
 PLIST=$D/Library/LaunchDaemons/com.etaaudio.baed.plist
 DRIVER=$D/Library/Audio/Plug-Ins/HAL/BAE.driver
 for f in BAE.driver baed com.etaaudio.baed.plist uninstall.sh build; do [ -e "$src/$f" ] || { echo "missing $src/$f"; exit 1; }; done
@@ -20,12 +21,26 @@ codesign --verify "$app" 2>/dev/null || { echo "BAE Player is damaged or was cha
 [ -n "$D" ] || launchctl bootout system/com.etaaudio.baed 2>/dev/null || true
 [ -n "$D" ] || for _ in 1 2 3 4 5 6 7 8 9 10; do launchctl print system/com.etaaudio.baed >/dev/null 2>&1 || break; sleep 0.5; done
 
-# 2. The parts. State (settings, DEVICE_ID) stays: kept across updates.
+# 2. The parts. What baed saves (settings, DEVICE_ID) stays, in a folder of its own that is nobody's, as baed runs.
+# The rest is root's: root runs uninstall.sh from here. Up to 1.1.0 it was all nobody's, so first of all that ends.
 # macOS marks what a browser downloads (com.apple.quarantine), cp copies the mark, and launchd refuses a marked
 # job. By now macOS has had the user allow BAE Player, an administrator has agreed to this, and the seal is
 # checked: so the mark comes off these installed copies, and only these. BAE Player keeps its own.
 # The old copies go first: cp onto a marked file keeps that file's mark.
 mkdir -p "$SUPPORT" "${PLIST%/*}" "${DRIVER%/*}"
+[ -n "$D" ] || { chown -h root:wheel "$SUPPORT"; chmod 755 "$SUPPORT"; }
+new=
+if [ -L "$DATA" ] || [ ! -d "$DATA" ]; then rm -f "$DATA"; mkdir "$DATA"; new=1; fi
+as_nobody=
+[ -n "$D" ] || { chown -h nobody:wheel "$DATA"; chmod 755 "$DATA"; as_nobody="sudo -u nobody"; }
+# Copied once, so going back to 1.1.0 or before finds them; and all again if that version has saved since. As
+# nobody: a link among them gives nothing nobody couldn't read.
+if [ -n "$new" ] || [ "$SUPPORT/state" -nt "$DATA/state" ]; then
+    for f in state state-0.3.5 ir device_id group known cycle_us dsd sender_mode auto_switch; do
+        $as_nobody rm -f "$DATA/$f"
+        [ ! -f "$SUPPORT/$f" ] || $as_nobody cp -p "$SUPPORT/$f" "$DATA/$f" || echo "not carried over: $f" >&2
+    done
+fi
 rm -rf "$SUPPORT/baed" "$SUPPORT/uninstall.sh" "$SUPPORT/build" "$PLIST" "$DRIVER"
 cp "$src/baed" "$src/uninstall.sh" "$src/build" "$SUPPORT/"
 cp "$src/com.etaaudio.baed.plist" "$PLIST"
@@ -33,13 +48,10 @@ cp -R "$src/BAE.driver" "$DRIVER"
 xattr -dr com.apple.quarantine "$SUPPORT/baed" "$SUPPORT/uninstall.sh" "$SUPPORT/build" "$PLIST" "$DRIVER"
 [ -z "$D" ] || exit 0
 
-# 3. Owners: the program by root; state and logs by nobody, as baed runs.
+# 3. Owners: the program by root; logs by nobody, as baed runs.
 chown root:wheel "$SUPPORT/baed" "$SUPPORT/uninstall.sh" "$PLIST"
 chmod 755 "$SUPPORT/baed" "$SUPPORT/uninstall.sh"
 chmod 644 "$PLIST"
-chown nobody "$SUPPORT"
-[ ! -e "$SUPPORT/state" ] || chown nobody "$SUPPORT/state"
-[ ! -e "$SUPPORT/device_id" ] || chown nobody "$SUPPORT/device_id"
 install -d -o nobody -g wheel -m 0755 /Library/Logs/BAE
 chown -R root:wheel "$DRIVER"
 find "$DRIVER" -type d -exec chmod 755 {} +
