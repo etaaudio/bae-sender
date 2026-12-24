@@ -1,4 +1,14 @@
 #!/bin/sh
 # The .pkg put BAE Player in Applications: install BAE's system parts from inside it, as the app's
 # own Install button does. SPDX-License-Identifier: MPL-2.0
-exec sh "/Applications/BAE Player.app/Contents/Resources/Install/install.sh" "/Applications/BAE Player.app/Contents/Resources/Install"
+app="/Applications/BAE Player.app"
+# A BAE Player left open is still the old one, and the new service refuses its settings: close it (it saves
+# as you go, and the sound comes from the service), then open the new one for whoever is at the Mac.
+user=$(stat -f %Su /dev/console)
+open=0; pkill -x -U "$user" "BAE Player" && open=1
+sh "$app/Contents/Resources/Install/install.sh" "$app/Contents/Resources/Install"; rc=$?
+if [ $open = 1 ]; then
+    for _ in 1 2 3 4 5 6 7 8 9 10; do pgrep -x -U "$user" "BAE Player" >/dev/null || break; sleep 0.5; done
+    launchctl asuser "$(id -u "$user")" sudo -u "$user" open "$app" || true   # the install worked all the same
+fi
+exit $rc
