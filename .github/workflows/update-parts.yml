@@ -89,7 +89,7 @@ jobs:
         with: { ref: '${{ needs.look.outputs.sha }}', fetch-depth: 0 }
       - if: needs.test.result == 'success'
         run: |
-          if [ -e tests/mac.sh ]; then   # main moves once the Mac tests passed too: our own Mac's, or mac-backup.yml's
+          if [ -e tests/mac.sh ]; then   # main moves once the Mac tests passed too: our own Mac's, or GitHub's when asked (ci.yml with mac)
             git push -q -f origin "$SHA:refs/heads/update-parts-mac"; git push -q origin :refs/heads/update-parts
             echo "Every test but the Mac's passed: waiting for that."; exit 0
           fi
