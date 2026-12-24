@@ -50,6 +50,7 @@ int main(void)
     memset(&o, 0, sizeof o);
     bae_settings old;
     bae_settings_default(&old);
+    old.os = 0;   /* 1x, chosen by hand: Auto from 0.5.0, in every version's file */
     old.gain_db = -4; old.bmode = 1; old.bmode_hz = 32; old.bmode_db = 9; old.feed = 4;
     bae_settings_set_name(&old, "Mine");
     memcpy(o.s, &old, 260);
@@ -60,7 +61,7 @@ int main(void)
     char name[64];
     bae_settings_get_name(&st.s, name, sizeof name);
     assert(st.s.gain_db == -4 && st.s.bmode == 1 && st.s.bmode_hz == 32 && st.s.bmode_db == 9 && st.s.feed == 4);
-    assert(!strcmp(name, "Mine"));
+    assert(!strcmp(name, "Mine") && st.s.os == BAE_OS_AUTO);
     assert(st.s.bell == 0 && st.s.bell_hz == 1000 && st.s.bell_db == -6 && st.s.bell_q == 2);   /* the notch's defaults */
     assert(st.tone == 1 && !strcmp(st.iface, "en3") && st.out_hz == 256 && st.filter == 4 && st.modulator == 1);
     /* 0.3.5's file with a saturator past +12 dB: into the Saturator, the rest as it was, the file kept */
@@ -72,21 +73,23 @@ int main(void)
     f = fopen(STATE_FILE, "wb"); fwrite(&o2, sizeof o2, 1, f); fclose(f);
     memset(&st, 0, sizeof st);
     load();
-    assert(st.s.harm_kind == 0 && st.s.sat_on == 1 && st.s.band_shape[0] == 0 && st.s.band_shape[1] == 3 && st.s.band_drive[2] == 12 && st.s.band_mix[1] == 0.5f);
+    assert(st.s.os == BAE_OS_AUTO && st.s.harm_kind == 0 && st.s.sat_on == 1 && st.s.band_shape[0] == 0 && st.s.band_shape[1] == 3 && st.s.band_drive[2] == 12 && st.s.band_mix[1] == 0.5f);
     assert(st.s.xo[0] == 200 && st.s.xo[1] == 2500 && st.s.order[6] == 6 && st.s.gain_db == -4 && st.s.bell == 1 && st.s.bell_q == 4);
     assert(st.tone == 1 && !strcmp(st.iface, "en3") && st.out_hz == 256 && st.filter == 4 && st.modulator == 1 && bae_dsp_new(48000, &st.s));
     struct stat kept;
     assert(!stat(OLD_FILE, &kept) && kept.st_size == sizeof o2);
     remove(OLD_FILE);
     /* this version's file: written, read back */
-    st.s.bell = 1; st.s.bell_hz = 3150; st.s.bell_q = 4.2f; st.proc = 8;
+    st.s.bell = 1; st.s.bell_hz = 3150; st.s.bell_q = 4.2f; st.proc = 8; st.s.os = 4;
     save();
     memset(&st, 0, sizeof st);
     load();
-    assert(st.s.bell == 1 && st.s.bell_hz == 3150 && st.s.bell_q == 4.2f && st.proc == 8 && !strcmp(st.iface, "en3"));
+    assert(st.s.os == BAE_OS_AUTO && st.s.bell == 1 && st.s.bell_hz == 3150 && st.s.bell_q == 4.2f && st.proc == 8 && !strcmp(st.iface, "en3"));
     /* 0.4.0's file: everything carried over, Convolution at its defaults */
     state_v3 o3;
+    st.s.os = 0;
     memcpy(o3.s, &st.s, 316);
+    st.s.os = BAE_OS_AUTO;
     memcpy(o3.rest, &st.tone, sizeof o3.rest);
     f = fopen(STATE_FILE, "wb"); fwrite(&o3, sizeof o3, 1, f); fclose(f);
     state had = st;
@@ -138,6 +141,17 @@ int main(void)
     large[22] = 2; assert(!*send_ir(c, large, most) && strstr(ir_info, "768 kHz"));
     free(large);
     assert(!*send_ir(c, NULL, 0) && !ir && access(IR_FILE, F_OK));
+    /* a BAE Player from before sends its choice: Auto all the same */
+    io = bae_io_create(512);
+    bae_settings sent = st.s;
+    sent.os = 0; sent.gain_db = -3; sent.conv_on = 1;   /* on: the timer would build, not the message */
+    xpc_object_t set = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(set, "type", "settings");
+    xpc_dictionary_set_data(set, "settings", &sent, sizeof sent);
+    xpc_release(xpc_connection_send_message_with_reply_sync(c, set));
+    assert(st.s.gain_db == -3 && st.s.os == BAE_OS_AUTO);
+    xpc_release(set);
+    bae_io_destroy(io); io = NULL;
     xpc_connection_cancel(c); xpc_connection_cancel(l);
     /* a file from a newer version (longer): not read at the wrong places, defaults instead */
     f = fopen(STATE_FILE, "ab"); fwrite("12345678", 8, 1, f); fclose(f);

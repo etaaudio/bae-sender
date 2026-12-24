@@ -72,11 +72,11 @@ from 50 Hz to 18 kHz at every oversampling.
 the sound, before the fade to the new setting began. The sound jumped by 0.45 to 1.18, where full scale is 1: ten to
 hundreds of times its own steps, with every style and with the peak guard alone. Now the old setting plays on until
 the new one has faded in, and the largest step is the sound's own. The same way for the order and mid/side. Every oversampling to
-every other, 12 styles, 5 rates.
+every other, 12 styles, 5 rates. On Auto the order and mid/side were also changed at all 12 rates from 44.1 to 1536 kHz: no step
+larger than 1.2 times the sound's own.
 
 **Too much for the Mac:** with Harmonics, the Saturator and everything else on, the effects take up to 30% of one core of
-an M1 (45% at 1536 kHz with Convolution), twice that for a moment during a switch. For that, oversampling is held to 16x up to 96 kHz, 8x at 192, 4x at 384 and
-none at 768 or above. If sound still can't be worked out in time, it fades to silence for
+an M1 (45% at 1536 kHz with Convolution), twice that for a moment during a switch. Without Convolution: 7 to 10% up to 384 kHz, 14% at 768 and 29% at 1536. If sound still can't be worked out in time, it fades to silence for
 5 seconds and tries again.
 
 **The whole path, with the upsamplers** (`tests/test_amp.c`): bass and a 1 kHz tone through Asymmetric in every band at full drive, to
@@ -165,16 +165,23 @@ evens out loud and quiet; only a compressor that follows the music could undo th
 Harmonics above half the sample rate fold back as tones that aren't in the music. Each number is the loudest such tone
 between 20 Hz and 20 kHz, from tones at 3, 5, 7, 10, 15 and 19 kHz at 90% of full scale and full drive. Anything within 100 Hz of a true harmonic isn't counted: there it's the clip guard's level moving.
 
-**Limit, with oversampling on Auto:** -70 for every style.
+**Limit:** -70 for every style. Oversampling follows the rate the effects run at, so their curves always work at 352.8 kHz or more. Up to
+0.5.0-beta.1 it could also be set by hand, and less than Auto aliased at up to -23. Since then it's always Auto, and a saved choice becomes Auto.
 
 | Rate | Oversampling | 300B | 845 | 6SN7 | 12AU7 | Tape | Vinyl | Soft | Hard | Asymmetric | Gentle | 845 bands | 845 + Asym. |
 |---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | 44.1 kHz | 8x (Auto) | -88 | -84 | -84 | -83 | -92 | -84 | -107 | -79 | -120 | -105 | -84 | -82 |
 | 48 kHz | 8x (Auto) | -92 | -94 | -93 | -91 | -92 | -93 | -112 | -82 | -122 | -92 | -94 | -81 |
+| 88.2 kHz | 4x (Auto) | -88 | -84 | -84 | -83 | -92 | -84 | -107 | -79 | -120 | -105 | -84 | -83 |
 | 96 kHz | 4x (Auto) | -92 | -94 | -93 | -91 | -92 | -93 | -112 | -82 | -122 | -92 | -94 | -89 |
+| 176.4 kHz | 2x (Auto) | -88 | -84 | -84 | -83 | -92 | -84 | -107 | -79 | -120 | -105 | -84 | -81 |
 | 192 kHz | 2x (Auto) | -92 | -94 | -93 | -91 | -92 | -93 | -112 | -82 | -122 | -92 | -94 | -89 |
+| 352.8 kHz | 1x (Auto) | -88 | -84 | -84 | -83 | -92 | -84 | -107 | -79 | -120 | -105 | -84 | -82 |
 | 384 kHz | 1x (Auto) | -92 | -94 | -93 | -91 | -92 | -93 | -112 | -82 | -122 | -92 | -94 | -84 |
+| 705.6 kHz | 1x (Auto) | -110 | -107 | -101 | -99 | -110 | -111 | -175 | -107 | -175 | -126 | -107 | -97 |
 | 768 kHz | 1x (Auto) | -107 | -110 | -108 | -106 | -109 | -116 | -170 | -98 | -171 | -135 | -110 | -100 |
+| 1411.2 kHz | 1x (Auto) | -129 | -128 | -125 | -125 | -130 | -124 | -172 | -113 | -174 | -137 | -128 | -119 |
+| 1536 kHz | 1x (Auto) | -130 | -129 | -123 | -122 | -137 | -134 | -175 | -129 | -177 | -146 | -129 | -124 |
 
 Before, up to 0.3.1 (tubes at +5 dB, saturators at +24):
 
@@ -191,29 +198,6 @@ Before, up to 0.3.1 (tubes at +5 dB, saturators at +24):
 
 **What does it:** Auto oversamples twice as much; each curve is averaged between samples instead of read at each; the clip
 guard no longer clips a second time without oversampling, and holds peaks for a moment instead of following single samples.
-
-**Still poor:** picking less oversampling than Auto by hand. All of it:
-
-| Rate | Oversampling | 300B | 845 | 6SN7 | 12AU7 | Tape | Vinyl | Soft | Hard | Asymmetric | Gentle | 845 bands | 845 + Asym. |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| 44.1 kHz | 1x | -28 | -28 | -29 | -29 | -29 | -28 | -28 | -26 | -28 | -27 | -28 | -23 |
-| 44.1 kHz | 2x | -41 | -41 | -42 | -42 | -43 | -41 | -42 | -40 | -42 | -40 | -41 | -41 |
-| 44.1 kHz | 4x | -66 | -68 | -62 | -61 | -76 | -66 | -75 | -67 | -67 | -68 | -68 | -69 |
-| 44.1 kHz | 16x | -110 | -107 | -101 | -99 | -110 | -111 | -122 | -107 | -122 | -121 | -107 | -82 |
-| 48 kHz | 1x | -26 | -26 | -27 | -27 | -28 | -26 | -27 | -25 | -27 | -26 | -26 | -23 |
-| 48 kHz | 2x | -46 | -46 | -46 | -46 | -47 | -46 | -47 | -46 | -47 | -45 | -46 | -48 |
-| 48 kHz | 4x | -74 | -80 | -75 | -76 | -85 | -78 | -68 | -71 | -73 | -84 | -81 | -80 |
-| 48 kHz | 16x | -107 | -110 | -108 | -106 | -109 | -116 | -126 | -98 | -126 | -125 | -110 | -81 |
-| 96 kHz | 1x | -46 | -46 | -46 | -46 | -47 | -46 | -47 | -46 | -47 | -45 | -46 | -41 |
-| 96 kHz | 2x | -74 | -80 | -75 | -76 | -85 | -78 | -68 | -71 | -73 | -84 | -81 | -75 |
-| 96 kHz | 8x | -107 | -110 | -108 | -106 | -109 | -116 | -128 | -98 | -128 | -127 | -110 | -111 |
-| 96 kHz | 16x | -126 | -126 | -123 | -122 | -127 | -126 | -126 | -125 | -127 | -125 | -126 | -124 |
-| 192 kHz | 1x | -74 | -80 | -75 | -76 | -85 | -78 | -68 | -71 | -73 | -84 | -81 | -66 |
-| 192 kHz | 4x | -107 | -110 | -108 | -106 | -109 | -116 | -146 | -98 | -146 | -135 | -110 | -104 |
-| 192 kHz | 8x | -130 | -129 | -123 | -122 | -137 | -134 | -145 | -129 | -143 | -145 | -129 | -127 |
-| 384 kHz | 2x | -107 | -110 | -108 | -106 | -109 | -116 | -167 | -98 | -169 | -135 | -110 | -108 |
-| 384 kHz | 4x | -130 | -129 | -123 | -122 | -137 | -134 | -171 | -129 | -169 | -146 | -129 | -127 |
-| 768 kHz | 2x | -130 | -129 | -123 | -122 | -137 | -134 | -175 | -129 | -180 | -146 | -129 | -121 |
 
 After the effects, changing to the DAC's rate adds images at -91 or lower (`tests/test_resample.c`).
 
