@@ -142,6 +142,7 @@ static void load(void)
         fprintf(stderr, "baed: settings file of %zu bytes is from another version: starting from defaults\n", got);
     }
     st.iface[sizeof st.iface - 1] = 0;
+    st.s.os = BAE_OS_AUTO;   /* up to 0.5.0-beta.1 it could be chosen, and less than Auto aliases */
 }
 
 /* The response's name for the status JSON: text, without control characters, quotes or backslashes. */
@@ -416,6 +417,7 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
             xpc_dictionary_set_string(r, "error", "settings: wrong size (BAE Player and baed from different builds?)");
         } else {
             memcpy(&st.s, d, sizeof st.s);
+            st.s.os = BAE_OS_AUTO;
             settings_rx++;
             bae_io_set_settings(io, &st.s);   /* the running effects take them at the next block, no rebuild */
             if (!st.s.conv_on) rebuild_if_needed();   /* a long response takes a moment: the timer makes one build of a whole slider's drag */

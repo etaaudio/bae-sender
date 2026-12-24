@@ -78,7 +78,6 @@ final class Model: ObservableObject {
     @Published var conv = (UserDefaults.standard.data(forKey: "conv").flatMap { try? JSONDecoder().decode(Conv.self, from: $0) }) ?? Conv()
     @Published var guardMode = 1   // 0 off, 1 limiter, 2 gain limit
     @Published var gain = UserDefaults.standard.double(forKey: "gain")
-    @Published var os = UserDefaults.standard.object(forKey: "os") as? Int ?? 255
     @Published var name = "Default"
     @Published var presets: [Preset] = []
     @Published var note = ""
@@ -180,7 +179,6 @@ final class Model: ObservableObject {
         s.conv_mix = Float(conv.mix / 100); s.conv_trim = Float(conv.trim); s.conv_delay = Float(conv.delay); s.conv_length = Float(conv.length / 100)
         s.guard = UInt8(guardMode)
         s.gain_db = Float(gain)
-        s.os = UInt8(os)
         bae_settings_set_name(&s, name)
         return s
     }
@@ -231,7 +229,6 @@ final class Model: ObservableObject {
                 guard let self else { return }
                 UserDefaults.standard.set(self.link, forKey: "current")
                 UserDefaults.standard.set(self.gain, forKey: "gain")
-                UserDefaults.standard.set(self.os, forKey: "os")
                 UserDefaults.standard.set(try? JSONEncoder().encode(self.conv), forKey: "conv")
                 DispatchQueue.global(qos: .userInitiated).async {
                     var s = s
@@ -887,8 +884,8 @@ struct PlayerView: View {
                                   "Drag it from the disk image to the Applications folder, then open it from there to finish installing.")
         case .newerInstalled: ("A newer BAE is installed",
                                "This copy of BAE Player is older than the BAE output and service on this Mac. Open the newer BAE Player, or download the latest, and delete this one.")
-        case .outdated: ("Update BAE's driver and service",
-                         "This BAE Player is newer than the BAE output on this Mac. Updating asks for your password; sound stops for a moment.")
+        case .outdated: ("Finish updating BAE",   // an older baed plays on, and refuses another version's settings
+                         "Your Mac still plays through the older BAE. This version's fixes aren't working yet, and the controls below may do nothing. Update asks for your password; sound stops for a moment.")
         case .ok: ("BAE's background service isn't running",
                    "BAE can't play without it. Repair puts BAE's driver and service in place again and starts them; your settings and pairing stay. It asks for your password; sound stops for a moment.")
         default: ("Install BAE's driver and service",
@@ -963,7 +960,7 @@ struct PlayerView: View {
                 } else {
                     foldedTone
                 }
-                Text(engineNote).foregroundStyle(Color.soft).padding(.leading, 40).padding(.top, 8)
+                Text(engineNote).foregroundStyle(parts.state == .outdated ? Color.asked : Color.soft).padding(.leading, 40).padding(.top, 8)
                 PathCard(lit: sourceLit) {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack {
@@ -998,6 +995,7 @@ struct PlayerView: View {
                             Text("Same as output").tag(1)
                             Text("2× source").tag(2); Text("4× source").tag(4); Text("8× source").tag(8); Text("16× source").tag(16)
                         }.padding(.top, 10)
+                        Text("Aliasing is kept down automatically at any rate.").font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
                         if (engine.outTarget != 0 || engine.processing > 1) && engine.rate > 0 {
                             Text(outRateNote).font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
                         }
@@ -1026,15 +1024,6 @@ struct PlayerView: View {
                                                        : "Lower noise near 20 kHz: about 18 dB at DSD64; little difference from DSD256 up.")
                                 .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
                         }.unused(!(64...1024).contains(engine.outTarget), "Used when the output rate is DSD.")
-                        Group {
-                            Picker("Oversampling", selection: Binding(get: { m.os }, set: { m.os = $0; m.changed() })) {
-                                Text("Auto (\(engine.oversampling(255))x)").tag(255)
-                                Text("Off").tag(0); Text("2x").tag(1); Text("4x").tag(2); Text("8x").tag(3); Text("16x").tag(4)
-                            }.padding(.top, 10)
-                            Text("Room above 20 kHz for the harmonics Harmonics, the Saturator and the peak guard create, so they don't fold back as aliasing. B-Mode, Crossfeed and Gain create none, so they don't need it."
-                                 + (m.os != 255 && engine.oversampling(m.os) < 1 << Int(m.os) ? " Runs at \(engine.oversampling(m.os))x now: at this processing rate more could be too much for a Mac." : ""))
-                                .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
-                        }.unused(!m.toneOn || !(m.harmOn || m.satOn || m.guardMode == 1), "Used when Harmonics, the Saturator or the peak guard is on.")
                     }
                 }
             }
@@ -1115,6 +1104,7 @@ struct PlayerView: View {
     }
 
     private var engineNote: String {
+        if parts.state == .outdated { return "Still the older BAE: press Update above." }
         switch engine.state {
         case .playing: return "Playing through BAE" + (engine.guardDB > 0.05 ? " · peak guard holding back \(String(format: "%.1f", engine.guardDB)) dB" : "")
         case .idle: return "Waiting for apps to play to BAE"
