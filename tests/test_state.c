@@ -48,6 +48,21 @@ int main(void)
     assert(!strcmp(name, "Mine"));
     assert(st.s.bell == 0 && st.s.bell_hz == 1000 && st.s.bell_db == -6 && st.s.bell_q == 2);   /* the notch's defaults */
     assert(st.tone == 1 && !strcmp(st.iface, "en3") && st.out_hz == 256 && st.filter == 4 && st.modulator == 1);
+    /* 0.3.5's file with a saturator past +12 dB: into the Saturator, the rest as it was, the file kept */
+    state_v2 o2;
+    remove(OLD_FILE);
+    old.harm_kind = 3; old.old_sat = 2; old.drive_db = 24; old.mix = 0.5f; old.old_hp_hz = 200; old.bell = 1; old.bell_q = 4;
+    memcpy(o2.s, &old, 272);
+    memcpy(o2.rest, &st.tone, sizeof o2.rest);
+    f = fopen(STATE_FILE, "wb"); fwrite(&o2, sizeof o2, 1, f); fclose(f);
+    memset(&st, 0, sizeof st);
+    load();
+    assert(st.s.harm_kind == 0 && st.s.sat_on == 1 && st.s.band_shape[0] == 0 && st.s.band_shape[1] == 3 && st.s.band_drive[2] == 12 && st.s.band_mix[1] == 0.5f);
+    assert(st.s.xo[0] == 200 && st.s.xo[1] == 2500 && st.s.order[6] == 6 && st.s.gain_db == -4 && st.s.bell == 1 && st.s.bell_q == 4);
+    assert(st.tone == 1 && !strcmp(st.iface, "en3") && st.out_hz == 256 && st.filter == 4 && st.modulator == 1 && bae_dsp_new(48000, &st.s));
+    struct stat kept;
+    assert(!stat(OLD_FILE, &kept) && kept.st_size == sizeof o2);
+    remove(OLD_FILE);
     /* this version's file: written, read back */
     st.s.bell = 1; st.s.bell_hz = 3150; st.s.bell_q = 4.2f; st.proc = 8;
     save();

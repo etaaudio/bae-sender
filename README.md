@@ -2,7 +2,7 @@
 
 **BAE's sound for [ETA](https://github.com/etaaudio/ETA).** A second output on your Mac, **BAE**, next to ETA's own output. Play to it and your music goes to your ETA receiver through BAE's tone controls; play to ETA's own output for bit-perfect sound, as before. Nothing in ETA changes.
 
-> **Status: 0.3.0, pre-release.** Apple Silicon Macs with macOS 14.2 or later, and an ETA receiver. Like ETA, there's no authentication or encryption on the network: use it on a direct cable or a home network you trust. The installer isn't notarized yet.
+> **Status: 0.4.0, pre-release.** Apple Silicon Macs with macOS 14.2 or later, and an ETA receiver. Like ETA, there's no authentication or encryption on the network: use it on a direct cable or a home network you trust. The installer isn't notarized yet.
 
 ## The ETA system
 
@@ -23,9 +23,11 @@ This version imports ETA 0.5.0 (`sender/ETA_BASE`), linked as [`eta`](eta).
 
 - **Tone** from the [BAE browser extension](https://github.com/etaaudio/bae) and the [BAE VST](https://github.com/etaaudio/bae-vst), set in **BAE Player**:
   - **B-Mode:** a bass shelf, with the level drop that makes room for it.
-  - **Harmonics:** tube models (300B, 845, 6SN7, 12AU7, tape, vinyl), saturators and custom harmonics, each starting at 1% total harmonic.
+  - **Harmonics:** tube models (300B, 845, 6SN7, 12AU7, tape, vinyl), each starting at 1% total harmonic, with up to +12 dB of drive.
+  - **Saturator:** bass, mid and treble, each with its own shape, drive and mix; on left and right, or only the mid or the side.
   - **Crossfeed:** light, medium, strong, custom or resistor, for headphones.
-  - **Gain** and a **peak guard** that holds peaks at −0.3 dBFS. The DC, rumble and aliasing the effects add are kept under set limits: [measured](docs/sound-checks.md).
+  - **Sound path:** the effects in any order. [Preset links](https://bestaudioenhancer.com) from BAE for Chrome 5.3 work here and sound the same.
+  - **Gain** and a **peak guard** that holds peaks at −0.3 dBFS, or only limits the gain. The DC, rumble and aliasing the effects add are kept under set limits: [measured](docs/sound-checks.md).
 - **Output rate:** the source's rate, any PCM rate the DAC lists, or **DSD64 to DSD1024** (native, or DoP where the DAC has no native DSD), from what the receiver reports. The audio is upsampled once, before the effects, with your choice of filter (linear phase, long linear phase, minimum phase, Sinc); DSD goes through a 5th- or 7th-order noise-shaping modulator.
 - **Its own ETA sender:** BAE pairs with the receiver like a second computer. The receiver plays whichever sender started music last, so BAE and ETA take turns without switching anything.
 - **Network:** Automatic (wired first, switching after 2 s without the receiver) or a fixed interface.
