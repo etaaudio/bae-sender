@@ -7,6 +7,8 @@
 
 #[allow(clippy::all)]
 mod dsp;
+#[cfg(test)]
+mod safety;
 
 use dsp::{Dsp, Feed, Harm, Sat, Settings};
 use std::ffi::{c_char, CStr};
