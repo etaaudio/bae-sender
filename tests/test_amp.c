@@ -43,7 +43,7 @@ static double play(bae_shm *shm, int ms)
     if (!given.rate) given = drv_get_format();
     step = loud = 0;
     for (int at = 0; at < ms; at += 10) {
-        float in[2 * 480];
+        float in[2 * 960];
         int n10 = (int)src / 100;
         for (int i = 0; i < n10; i++, t48 += 1.0 / src)
             in[2 * i] = in[2 * i + 1] = (float)(0.3 * (sin(2 * M_PI * 50 * t48) + sin(2 * M_PI * 60 * t48) + sin(2 * M_PI * 1000 * t48)));
@@ -115,17 +115,23 @@ int main(void)
         if (!k) own = step;
         bad += db(dc) > -55 || db(thump) > -20 || step > 1.6 * own;
     }
+    /* without Harmonics, whose own steps would hide a jump */
+    s.harm_kind = BAE_HARM_OFF;
+    bae_io_set_settings(io, &s);
+    play(shm, 1000);
+    play(shm, 1000);
+    own = step;
     /* the source stops for 100 ms and comes back; then plays at another rate; then more than this Mac can do */
-    static const char *what[] = { "the source is late", "the source at 44.1 kHz", "back at 48 kHz", "overload" };
-    for (int k = 0; k < 4; k++) {
+    static const char *what[] = { "the source is late", "the source at 44.1 kHz", "back at 48 kHz", "the source at 96 kHz", "back at 48 kHz", "overload" };
+    for (int k = 0; k < 6; k++) {
         thump = 0;
         double st = 0;
         if (k == 0) { late = 1; play(shm, 100); st = step; late = 0; }
-        if (k == 1 || k == 2) { src = k == 1 ? 44100 : 48000; atomic_store(&shm->rate, src); }
-        if (k == 3) bae_src_set_over_limit(0);
-        play(shm, k == 3 ? 1000 : 2000);
+        if (k >= 1 && k <= 4) { src = k == 1 ? 44100 : k == 3 ? 96000 : 48000; atomic_store(&shm->rate, src); }
+        if (k == 5) bae_src_set_over_limit(0);
+        play(shm, k == 5 ? 1000 : 2000);
         st = fmax(st, step);
-        printf("Asymmetric +24 dB, %-26s out %7u: below 5 Hz %6.1f dBFS, largest step %.3f\n", what[k], wire, db(thump), st);
+        printf("Clean,             %-26s out %7u: below 5 Hz %6.1f dBFS, largest step %.3f\n", what[k], wire, db(thump), st);
         bad += db(thump) > -20 || st > 1.6 * own;
     }
     play(shm, 1000);
