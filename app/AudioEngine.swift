@@ -183,7 +183,8 @@ final class AudioEngine: ObservableObject {
         let m = xpc_dictionary_create(nil, nil, 0)
         xpc_dictionary_set_string(m, "type", type)
         fill(m)
-        xpc_connection_send_message(conn, m)
+        // The answer isn't used, but baed up to 0.5.1 stops when it refuses a message that asked for none.
+        xpc_connection_send_message_with_reply(conn, m, DispatchQueue.main) { _ in }
     }
 
     private func sendIface() { let i = iface; send("iface") { xpc_dictionary_set_string($0, "iface", i) } }
