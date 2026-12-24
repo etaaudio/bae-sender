@@ -1,6 +1,6 @@
 # eta-bae build (GNU make 3.81, as shipped with macOS). Design: docs/designs/eta-bae.md, items 3 and 9.
 # ponytail: bench and pkg arrive with Phase 5.
-VERSION := 0.5.1
+VERSION := 1.1.0
 MACOS    := 14.2
 TARGET   := aarch64-apple-darwin
 MANIFEST := --manifest-path bae-ffi/Cargo.toml
@@ -56,6 +56,8 @@ vpath %.c daemon app shared sender eta-sender/eta-protocol/common eta-sender/lin
 daemon: build/baed
 
 build/obj/eta_send.o: eta-sender/linux/eta-send/main.c
+build/obj/baed.o: Makefile   # a new VERSION
+build/obj/baed.o: CFLAGS += -DBAE_VERSION='"$(VERSION)"'
 build/obj/%.o: %.c sender/*.h eta-sender/eta-protocol/common/*.h eta-sender/linux/eta-send/net_tx.h eta-sender/windows/source_drv.h app/*.h shared/*.h
 	mkdir -p build/obj
 	$(CC) $(CFLAGS) -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender $(ETA_INC) -Iapp -c $< -o $@
