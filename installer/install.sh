@@ -3,25 +3,35 @@
 # launchd job, and uninstall.sh. BAE Player carries that folder (Contents/Resources/Install) and runs
 # this with an administrator's password on first launch or after an update; the .pkg's postinstall
 # and `sudo make install` run it too. SPDX-License-Identifier: MPL-2.0
-#   sudo sh install.sh "<folder>"
+#   sudo sh install.sh "<folder>"          DESTDIR=<dir> only puts the files there: no root, nothing started (tests)
 set -eu
 src=${1:?usage: sudo sh install.sh <folder with BAE.driver, baed, com.etaaudio.baed.plist, uninstall.sh>}
-[ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
-SUPPORT="/Library/Application Support/BAE"
-PLIST=/Library/LaunchDaemons/com.etaaudio.baed.plist
-DRIVER=/Library/Audio/Plug-Ins/HAL/BAE.driver
+D=${DESTDIR:-}
+[ -n "$D" ] || [ "$(id -u)" = 0 ] || { echo "run with sudo"; exit 1; }
+SUPPORT="$D/Library/Application Support/BAE"
+PLIST=$D/Library/LaunchDaemons/com.etaaudio.baed.plist
+DRIVER=$D/Library/Audio/Plug-Ins/HAL/BAE.driver
 for f in BAE.driver baed com.etaaudio.baed.plist uninstall.sh build; do [ -e "$src/$f" ] || { echo "missing $src/$f"; exit 1; }; done
+# The parts must be the ones BAE Player was sealed with. Checked before the old service is stopped.
+app=${src%/Contents/Resources/Install}
+codesign --verify "$app" 2>/dev/null || { echo "BAE Player is damaged or was changed, so nothing was installed. Download BAE Sender again." >&2; exit 1; }
 
 # 1. Stop baed, and wait: bootout returns before the job is gone.
-launchctl bootout system/com.etaaudio.baed 2>/dev/null || true
-for _ in 1 2 3 4 5 6 7 8 9 10; do launchctl print system/com.etaaudio.baed >/dev/null 2>&1 || break; sleep 0.5; done
+[ -n "$D" ] || launchctl bootout system/com.etaaudio.baed 2>/dev/null || true
+[ -n "$D" ] || for _ in 1 2 3 4 5 6 7 8 9 10; do launchctl print system/com.etaaudio.baed >/dev/null 2>&1 || break; sleep 0.5; done
 
 # 2. The parts. State (settings, DEVICE_ID) stays: kept across updates.
-mkdir -p "$SUPPORT"
+# macOS marks what a browser downloads (com.apple.quarantine), cp copies the mark, and launchd refuses a marked
+# job. By now macOS has had the user allow BAE Player, an administrator has agreed to this, and the seal is
+# checked: so the mark comes off these installed copies, and only these. BAE Player keeps its own.
+# The old copies go first: cp onto a marked file keeps that file's mark.
+mkdir -p "$SUPPORT" "${PLIST%/*}" "${DRIVER%/*}"
+rm -rf "$SUPPORT/baed" "$SUPPORT/uninstall.sh" "$SUPPORT/build" "$PLIST" "$DRIVER"
 cp "$src/baed" "$src/uninstall.sh" "$src/build" "$SUPPORT/"
 cp "$src/com.etaaudio.baed.plist" "$PLIST"
-rm -rf "$DRIVER"
 cp -R "$src/BAE.driver" "$DRIVER"
+xattr -dr com.apple.quarantine "$SUPPORT/baed" "$SUPPORT/uninstall.sh" "$SUPPORT/build" "$PLIST" "$DRIVER"
+[ -z "$D" ] || exit 0
 
 # 3. Owners: the program by root; state and logs by nobody, as baed runs.
 chown root:wheel "$SUPPORT/baed" "$SUPPORT/uninstall.sh" "$PLIST"
@@ -38,5 +48,6 @@ find "$DRIVER/Contents/MacOS" -type f -exec chmod 755 {} +
 
 # 4. Core Audio first, so no driver from before attaches to the new baed; the new one attaches within 1 s.
 killall coreaudiod 2>/dev/null || true
-launchctl bootstrap system "$PLIST"
+launchctl bootstrap system "$PLIST" || {
+    echo "BAE's files are in place, but macOS didn't start its background service. Restart the Mac. If BAE Player still says the service isn't running, install the .pkg from github.com/etaaudio/bae-sender/releases." >&2; exit 1; }
 echo "ok: BAE installed. Choose \"BAE\" in Sound settings; open BAE Player for its settings."
