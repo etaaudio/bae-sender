@@ -44,9 +44,22 @@ guard off; measured before the conversion to the DAC's format, which cuts at 0).
 
 **What does it:** after Harmonics everything below 20 Hz is taken out, the music's own too, while a style is on; bass above it
 keeps its level (0.2 dB down at 30 Hz, nothing from 50 Hz up). What the clip guard adds down there is taken out as well.
-0.3.2 took out only what Harmonics had added, and with strong drive that made deep bass too loud or too quiet, by up
-to 2.8 dB at 30 Hz. A last limiter keeps peaks at full scale, also with the clip guard off, where they used to
+A last limiter keeps peaks at full scale, also with the clip guard off, where they used to
 be cut flat.
+
+**A fault in 0.3.2:** it took DC and rumble out of only what Harmonics had added, and the filter's turn of phase then
+changed how loud bass is, more with more drive. The largest changes, against no filter at all:
+
+| dB | 30 Hz | 50 Hz | 80 Hz | 100 Hz | 200 Hz |
+|---|---|---|---|---|---|
+| Tubes, +0 dB | +1.0 | +0.6 | +0.4 | +0.4 | +0.3 |
+| Tubes, +5 dB | +3.4 | +1.9 | +1.0 | +0.8 | +0.5 |
+| Saturators, +6 dB, high-pass 150 Hz | +0.5 | +0.3 | -0.9 | -1.9 | -0.7 |
+| Saturators, +24 dB, high-pass 150 Hz | +8.1 | +1.4 | -12.9 | -5.5 | -0.6 |
+| Saturators, +6 dB, high-pass 20 Hz | -16.9 | -2.9 | -0.9 | -0.5 | +0.3 |
+| All of them, 0.3.3 | -0.2 | 0 | 0 | 0 | 0 |
+
+The clip guard still adds 0.3 dB, the same at every note, while it works.
 
 **Changes while playing:** every style to every other, drive, mix, gain, B-Mode, crossfeed and the guard leave less than
 -20 dBFS below 5 Hz, and no step larger than 3 times a 50 Hz tone's own. Before, 84 of these changes jumped, the worst by
