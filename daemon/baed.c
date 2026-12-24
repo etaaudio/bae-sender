@@ -115,7 +115,12 @@ static void rebuild_if_needed(void)
     if (r == built_rate && st.s.os == built_os) return;
     bae_io_set_rate(io, r);
     bae_build *b = bae_build_new((float)r, &st.s);
-    if (!b) { fprintf(stderr, "baed: settings rejected; effects off until new ones come\n"); return; }
+    if (!b) {   /* without a build it's silent (io.c): plain sound until good settings come */
+        fprintf(stderr, "baed: settings rejected; defaults until new ones come\n");
+        bae_settings d;
+        bae_settings_default(&d);
+        if (!(b = bae_build_new((float)r, &d))) return;
+    }
     if ((b = bae_io_publish(io, b))) bae_build_free(b);
     built_rate = r;
     built_os = st.s.os;
@@ -434,6 +439,8 @@ int main(void)
         static int ticks;
         if (++ticks % 10 == 0) auto_tick();
         rebuild_if_needed();   /* an app changed BAE's rate, or the output rate changed */
+        static uint32_t over;
+        if (bae_src_overloads() != over) { over = bae_src_overloads(); fprintf(stderr, "baed: too much for this Mac: silent for 5 s; choose a lower processing or output rate\n"); }
         bae_build *b;
         while ((b = bae_io_take_retired(io))) bae_build_free(b);
     });

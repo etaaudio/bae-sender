@@ -985,10 +985,11 @@ struct PlayerView: View {
                         }.unused(!(64...1024).contains(engine.outTarget), "Used when the output rate is DSD.")
                         Group {
                             Picker("Harmonics oversampling", selection: Binding(get: { m.os }, set: { m.os = $0; m.changed() })) {
-                                Text("Auto (\(engine.oversampling)x)").tag(255)
+                                Text("Auto (\(engine.oversampling(255))x)").tag(255)
                                 Text("Off").tag(0); Text("2x").tag(1); Text("4x").tag(2); Text("8x").tag(3); Text("16x").tag(4)
                             }.padding(.top, 10)
-                            Text("Room above 20 kHz for the harmonics Harmonics and the peak guard create, so they don't fold back as aliasing. B-Mode, Crossfeed and Gain create none, so they don't need it.")
+                            Text("Room above 20 kHz for the harmonics Harmonics and the peak guard create, so they don't fold back as aliasing. B-Mode, Crossfeed and Gain create none, so they don't need it."
+                                 + (m.os != 255 && engine.oversampling(m.os) < 1 << Int(m.os) ? " Runs at \(engine.oversampling(m.os))x now: at this processing rate more could be too much for a Mac." : ""))
                                 .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
                         }.unused(!m.toneOn || !(m.harmOn || m.guardOn), "Used when Harmonics or the peak guard is on.")
                     }
