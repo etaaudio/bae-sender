@@ -34,7 +34,7 @@ This version imports ETA 0.5.0 (`sender/ETA_BASE`), linked as [`eta`](eta).
 
 ## Install
 
-1. Download `eta-bae-<version>-macOS.dmg` from [Releases](https://github.com/etaaudio/bae-sender/releases) and open **Install eta-bae.pkg**. It isn't notarized yet: if macOS won't open it, choose **Open Anyway** in System Settings → Privacy & Security. It asks for your password once, and sound stops for a moment while Core Audio restarts.
+1. Download `eta-bae-<version>-macOS.pkg` from [Releases](https://github.com/etaaudio/bae-sender/releases) and open it. Or use the `.dmg`: drag BAE Player to Applications, open it and choose **Install** (**Update** if BAE was there). Neither is notarized yet: if macOS won't open it, choose **Open Anyway** in System Settings → Privacy & Security. It asks for your password once, and sound stops for a moment while Core Audio restarts.
 2. In Sound settings, choose **BAE** as the output (choose ETA's own output, **ETA**, for bit-perfect ETA).
 3. Open **BAE Player** from Applications for the tone controls and the output rate.
 4. If your receiver already has a sender paired, pair BAE on the receiver: `p` in its eta-tui.

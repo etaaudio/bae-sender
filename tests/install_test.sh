@@ -38,6 +38,14 @@ else fail "no Core Audio Driver (BAE.driver) within 30 s"; log show --last 2m --
 if wait_for 10 grep -q "baed: driver attached" "$LOG"; then ok "the driver attached to baed"; else fail "the driver never attached to baed"; tail -20 "$LOG"; fi
 if system_profiler SPAudioDataType 2>/dev/null | grep -q "BAE:"; then ok "BAE is a sound output"; else fail "no BAE output in Sound"; fi
 
+# An update from a BAE Player that a browser downloaded, over parts that carry the mark too (0.3.0 left them so).
+if [ $# -gt 0 ]; then
+    app="/Applications/BAE Player.app" old=$(pgrep -x baed) mark="0083;00000000;Safari;"
+    for f in "$app" "$SUPPORT/baed" /Library/LaunchDaemons/com.etaaudio.baed.plist "$DRIVER"; do xattr -wr com.apple.quarantine "$mark" "$f"; done
+    if sh "$app/Contents/Resources/Install/install.sh" "$app/Contents/Resources/Install"; then ok "updated from a marked copy"; else fail "update from a marked copy"; fi
+    if wait_for 20 pgrep -x baed && [ "$(pgrep -x baed)" != "$old" ]; then ok "the new baed runs"; else fail "no new baed after an update from a marked copy"; fi
+fi
+
 sh "$SUPPORT/uninstall.sh" >/dev/null
 left=""
 for f in "$SUPPORT" "$DRIVER" "/Applications/BAE Player.app" /Library/Logs/BAE /Library/LaunchDaemons/com.etaaudio.baed.plist; do [ ! -e "$f" ] || left="$left $f"; done

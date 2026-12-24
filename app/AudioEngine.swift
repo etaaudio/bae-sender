@@ -220,6 +220,7 @@ final class AudioEngine: ObservableObject {
         xpc_connection_send_message_with_reply(conn, m, DispatchQueue.main) { [weak self] r in
             let err = xpc_get_type(r) != XPC_TYPE_DICTIONARY ? "BAE's background service isn't answering"
                 : xpc_dictionary_get_string(r, "error").map { String(cString: $0) }
+                    .map { $0 == "unknown request" ? "BAE's background service is older than BAE Player and doesn't know this setting. Update it with the button at the top, or restart the Mac if there is none." : $0 }
             MainActor.assumeIsolated { if let err { self?.message = "\(cmd): \(err)" } }
         }
     }
