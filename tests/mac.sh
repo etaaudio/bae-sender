@@ -9,6 +9,7 @@ cd "$(dirname "$0")/.."
 make all
 make check   # unit tests (ASan, UBSan) and Rust tests
 make lint
+sh tests/marked_test.sh
 if command -v shellcheck >/dev/null; then
     shellcheck -s sh installer/*.sh installer/scripts/postinstall packaging/macos-dmg.sh tests/*.sh
 else echo "skipped: shellcheck isn't installed"; fi
