@@ -46,6 +46,7 @@ cat > "$stage/dist.xml" <<XML
 XML
 rm -f "$out/$name.pkg"
 productbuild --distribution "$stage/dist.xml" --package-path "$stage" "$out/$name.pkg" >/dev/null
+python3 -I packaging/pkg-owner.py "$out/$name.pkg"   # its table of contents names the building user as the files' owner
 
 # The disk image: BAE Player and a link to Applications, to drag it onto.
 mkdir -p "$stage/dmg"
