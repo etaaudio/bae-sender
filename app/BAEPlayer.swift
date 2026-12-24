@@ -29,11 +29,15 @@ struct Preset: Codable, Identifiable, Equatable { var name: String; var link: St
 let tubes: [(String, String)] = [("300b", "300B"), ("845", "845"), ("6sn7", "6SN7"), ("12au7", "12AU7")]
 let others: [(String, String)] = [("tape", "Tape"), ("vinyl", "Vinyl")]
 let sats: [(String, String)] = [("soft", "Soft"), ("hard", "Hard"), ("asym", "Asymmetric"), ("gentle", "Gentle")]
+/// A Saturator band's shapes, in bae_ffi.h's order (BAE_SHAPE_*).
+let shapes = ["off"] + (sats + tubes + others).map(\.0)
+struct SatBand: Equatable { var shape: String, drive: Double, mix: Double }
+/// The stages by number (BAE_STAGE_*); 4 is Chrome's Convolution, which BAE Player doesn't have yet.
+let stageNames = ["B-Mode", "Harmonics", "Saturator", "Crossfeed", "Convolution", "Gain", "Peak guard"]
 /// Each model's drive and mix for 1% total harmonic at full level, worked out with the BAE extension's
-/// own tubeHarmonics (popup.js HARMONICS_1PCT; keep the two in step). Custom takes its base model's.
+/// own tubeHarmonics (popup.js HARMONICS_1PCT; keep the two in step).
 let harmonics1pct: [String: (drive: Double, mix: Double)] = [
     "300b": (0, 40), "845": (0, 19), "6sn7": (0, 26), "12au7": (0, 30), "tape": (0, 34), "vinyl": (0, 39),
-    "soft": (0, 14), "hard": (0.5, 52), "asym": (0, 9), "gentle": (0, 23),
 ]
 let feeds = ["light", "medium", "strong", "mono", "resistor", "custom"]
 let feedCodes: [String: UInt8] = ["light": 1, "medium": 2, "strong": 3, "custom": 4, "mono": 5, "resistor": 6]
@@ -53,12 +57,14 @@ final class Model: ObservableObject {
     @Published var nQ = 2.0
     @Published var harmOn = false
     @Published var model = "300b"
-    @Published var tubeBase = UserDefaults.standard.string(forKey: "tubeBase") ?? "300b"
     @Published var drive = 0.0
     @Published var mix = 100.0
-    @Published var hp = 150.0
-    @Published var levels: [Double] = [-40, -58, -73, -86, -98]
-    @Published var phases: [Bool] = [true, true, true, true, true]
+    // The Saturator: bass, mid and treble, the two crossovers between them, and what goes through (0 stereo, 1 mid, 2 side)
+    @Published var satOn = false
+    @Published var bands = [SatBand(shape: "asym", drive: 6, mix: 100), SatBand(shape: "soft", drive: 3, mix: 100), SatBand(shape: "off", drive: 0, mix: 100)]
+    @Published var xo = [250.0, 2500.0]
+    @Published var through = 0
+    @Published var order = Array(0..<7)
     @Published var xfOn = true
     @Published var xfMode = "light"
     @Published var fdb = 6.0
@@ -66,13 +72,16 @@ final class Model: ObservableObject {
     @Published var fus = 280.0
     @Published var fres = 6.0
     @Published var fsrc = 0.0
-    @Published var guardOn = true
+    @Published var guardMode = 1   // 0 off, 1 limiter, 2 gain limit
     @Published var gain = UserDefaults.standard.double(forKey: "gain")
     @Published var os = UserDefaults.standard.object(forKey: "os") as? Int ?? 255
     @Published var name = "Default"
     @Published var presets: [Preset] = []
     @Published var note = ""
     @Published var harmonics: [Float] = [0, 0, 0, 0, 0]
+    @Published var bandHarmonics = [[Float]](repeating: [0, 0, 0, 0, 0], count: 3)
+    /// What an update changed in this Mac's sound, until it's been read.
+    @Published var news = UserDefaults.standard.string(forKey: "news") { didSet { UserDefaults.standard.set(news, forKey: "news") } }
     @Published var openAtLogin = SMAppService.mainApp.status == .enabled
 
     private var pending: DispatchWorkItem?
@@ -85,7 +94,7 @@ final class Model: ObservableObject {
     init() {
         let first = UserDefaults.standard.string(forKey: "current") == nil
         let saved = UserDefaults.standard.string(forKey: "current") ?? "https://bestaudioenhancer.com/p#v=1&n=Default&xf=light&bm=40&bdb=6"
-        _ = load(link: saved)
+        loadSaved(saved)
         if first { mix = harmonics1pct["300b"]!.mix }   // a fresh install's Harmonics start at 1%
         if let data = try? Data(contentsOf: presetsURL) {
             if let list = try? JSONDecoder().decode([Preset].self, from: data) { presets = list }
@@ -95,32 +104,21 @@ final class Model: ObservableObject {
         changed()
     }
 
-    var anyEffect: Bool { bmOn || harmOn || xfOn }
+    var anyEffect: Bool { bmOn || harmOn || satOn || xfOn }
 
-    /// The base tube's 2nd-6th levels and phases (popup.js customModel); Custom bars are relative to it.
-    var base: (levels: [Double], phases: [Double]) {
-        let all = tubes + others
-        let i = UInt8(all.firstIndex { $0.0 == tubeBase } ?? 0)
-        var l: (Float, Float, Float, Float, Float) = (0, 0, 0, 0, 0), ph = l
-        withUnsafeMutablePointer(to: &l) { lp in withUnsafeMutablePointer(to: &ph) { pp in
-            lp.withMemoryRebound(to: Float.self, capacity: 5) { a in pp.withMemoryRebound(to: Float.self, capacity: 5) { b in _ = bae_tube_model(i, a, b) } } } }
-        return ([l.0, l.1, l.2, l.3, l.4].map(Double.init), [ph.0, ph.1, ph.2, ph.3, ph.4].map(Double.init))
+    /// The sound this Mac had: one from 0.3.5 or before is upgraded, kept as it was too ("current-0.3.5"), and told about once.
+    private func loadSaved(_ link: String) {
+        var s = bae_settings(), did: UInt32 = 0
+        guard bae_saved_parse(link, &s, &did) == 0 else { return }
+        take(s)
+        guard did != 0 else { return }
+        UserDefaults.standard.set(link, forKey: "current-0.3.5")
+        news = did & 2 != 0
+            ? "Custom harmonics are gone, as in BAE for Chrome. Harmonics is off now: pick a tube to turn it back on."
+            : "Your saturator has its own card now, the Saturator, with bass, mid and treble bands. It's set as close to your old sound as it goes"
+              + (did & 4 != 0 ? ", but Drive now stops at +12 dB, which is gentler on your amp: yours was higher." : ".")
     }
 
-    /// -10..+10 per bar: the size is the dB added over the base, the sign the phase against the base's own.
-    var customValues: [Double] {
-        let b = base
-        return (0..<5).map { i in (phases[i] ? 1 : -1) * b.phases[i] * min(10, max(0, levels[i] - b.levels[i])) }
-    }
-
-    func setCustom(_ i: Int, _ v: Double) {
-        let b = base
-        phases[i] = (v < 0 ? -1 : 1) * b.phases[i] > 0
-        levels[i] = b.levels[i] + abs(v)
-        changed()
-    }
-
-    /// Custom starts from the previous model, as it sounds at full swing (popup.js tubePick).
     /// Light, Medium and Strong carry their own amount at 700 Hz and 280 µs (popup.js FEED_PRESETS).
     func pickFeed(_ mode: String) {
         xfMode = mode
@@ -135,20 +133,31 @@ final class Model: ObservableObject {
     }
 
     func pickModel(_ new: String) {
-        if new == "custom" && model != "custom" {
-            if (tubes + others).contains(where: { $0.0 == model }) { tubeBase = model }
-            UserDefaults.standard.set(tubeBase, forKey: "tubeBase")
-            let b = base
-            levels = b.levels
-            phases = b.phases.map { $0 > 0 }
-        }
         model = new
-        let d = harmonics1pct[new == "custom" ? tubeBase : new] ?? harmonics1pct["300b"]!
+        let d = harmonics1pct[new]!
         drive = d.drive
         mix = d.mix
         changed()
     }
-    var isSaturator: Bool { sats.contains { $0.0 == model } }
+
+    /// Drags the nearer crossover: 10 Hz steps below 1 kHz, 100 Hz above, always an octave apart (popup.js dragXo).
+    func setXo(_ i: Int, _ raw: Double) {
+        let step = raw < 1000 ? 10.0 : 100.0, hz = (min(i == 0 ? 1000 : 10000, max(i == 0 ? 60 : 1000, raw)) / step).rounded() * step
+        let v = i == 0 ? min(hz, (xo[1] / 20).rounded(.down) * 10) : max(hz, (xo[0] / 50).rounded(.up) * 100)
+        if v != xo[i] { xo[i] = v; changed() }
+    }
+
+    /// The stages there are, in order: without Convolution, which keeps its place in links from Chrome.
+    var path: [Int] { order.filter { $0 != 4 } }
+    func move(_ stage: Int, by d: Int) {
+        var p = path
+        guard let i = p.firstIndex(of: stage), p.indices.contains(i + d) else { return }
+        guard let a = order.firstIndex(of: stage), let b = order.firstIndex(of: p[i + d]) else { return }
+        p = order
+        p.swapAt(a, b)
+        order = p
+        changed()
+    }
 
     var settings: bae_settings {
         var s = bae_settings()
@@ -158,16 +167,18 @@ final class Model: ObservableObject {
         if harmOn {
             if let i = tubes.firstIndex(where: { $0.0 == model }) { s.harm_kind = 1; s.harm_index = UInt8(i) }
             else if let i = others.firstIndex(where: { $0.0 == model }) { s.harm_kind = 1; s.harm_index = UInt8(4 + i) }
-            else if let i = sats.firstIndex(where: { $0.0 == model }) { s.harm_kind = 3; s.sat = UInt8(i) }
-            else { s.harm_kind = 2 }
         }
-        s.drive_db = Float(isSaturator ? drive : min(drive, 5)); s.mix = Float(mix / 100); s.hp_hz = Float(hp)
-        s.levels = (Float(levels[0]), Float(levels[1]), Float(levels[2]), Float(levels[3]), Float(levels[4]))
-        let p = phases.map { Float($0 ? 1 : -1) }
-        s.phases = (p[0], p[1], p[2], p[3], p[4])
+        s.drive_db = Float(drive); s.mix = Float(mix / 100)
+        s.sat_on = satOn ? 1 : 0; s.sat_through = UInt8(through); s.xo = (Float(xo[0]), Float(xo[1]))
+        let b = bands.map { UInt8(shapes.firstIndex(of: $0.shape) ?? 0) }
+        s.band_shape = (b[0], b[1], b[2])
+        s.band_drive = (Float(bands[0].drive), Float(bands[1].drive), Float(bands[2].drive))
+        s.band_mix = (Float(bands[0].mix / 100), Float(bands[1].mix / 100), Float(bands[2].mix / 100))
+        let o = order.map(UInt8.init)
+        s.order = (o[0], o[1], o[2], o[3], o[4], o[5], o[6])
         s.feed = xfOn ? feedCodes[xfMode] ?? 1 : 0
         s.feed_db = Float(fdb); s.feed_hz = Float(fhz); s.feed_us = Float(fus); s.feed_res = Float(fres); s.feed_src = Float(fsrc)
-        s.guard = guardOn ? 1 : 0
+        s.guard = UInt8(guardMode)
         s.gain_db = Float(gain)
         s.os = UInt8(os)
         bae_settings_set_name(&s, name)
@@ -186,27 +197,27 @@ final class Model: ObservableObject {
         var s = bae_settings(), msg = [CChar](repeating: 0, count: 512)
         let r = bae_preset_parse(text, &s, &msg, msg.count)
         note = String(cString: msg)
-        guard r >= 0 else { return r }
+        if r >= 0 { take(s) }
+        return r
+    }
+
+    private func take(_ s: bae_settings) {
         bmOn = s.bmode == 1; bmHz = Double(s.bmode_hz); bmDb = Double(s.bmode_db)
         bmNotch = s.bell == 1; nHz = Double(s.bell_hz); nDb = Double(s.bell_db); nQ = Double(s.bell_q)
         harmOn = s.harm_kind != 0
-        switch s.harm_kind {
-        case 1: model = s.harm_index < 4 ? tubes[Int(s.harm_index)].0 : others[Int(s.harm_index) - 4].0
-        case 2: model = "custom"
-        case 3: model = sats[Int(s.sat)].0
-        default: break
-        }
-        drive = Double(s.drive_db); mix = Double(s.mix * 100); hp = Double(s.hp_hz)
-        levels = [s.levels.0, s.levels.1, s.levels.2, s.levels.3, s.levels.4].map(Double.init)
-        phases = [s.phases.0, s.phases.1, s.phases.2, s.phases.3, s.phases.4].map { $0 > 0 }
+        if harmOn { model = (tubes + others)[Int(s.harm_index)].0 }
+        drive = Double(s.drive_db); mix = Double(s.mix * 100)
+        satOn = s.sat_on == 1; through = Int(s.sat_through); xo = [Double(s.xo.0), Double(s.xo.1)]
+        bands = [(s.band_shape.0, s.band_drive.0, s.band_mix.0), (s.band_shape.1, s.band_drive.1, s.band_mix.1), (s.band_shape.2, s.band_drive.2, s.band_mix.2)]
+            .map { SatBand(shape: shapes[Int($0.0)], drive: Double($0.1), mix: Double(($0.2 * 100).rounded())) }
+        order = [s.order.0, s.order.1, s.order.2, s.order.3, s.order.4, s.order.5, s.order.6].map(Int.init)
         xfOn = s.feed != 0
         if let m = feedCodes.first(where: { $0.value == s.feed })?.key { xfMode = m }
         fdb = Double(s.feed_db); fhz = Double(s.feed_hz); fus = Double(s.feed_us); fres = Double(s.feed_res); fsrc = Double(s.feed_src)
-        guardOn = s.guard == 1
-        var nb = [CChar](repeating: 0, count: 256)
+        guardMode = Int(s.guard)
+        var s = s, nb = [CChar](repeating: 0, count: 256)
         bae_settings_get_name(&s, &nb, nb.count)
         name = String(cString: nb)
-        return r
     }
 
     /// Any control moved: the audio hears it at once (next callback); saving and the harmonic
@@ -225,7 +236,8 @@ final class Model: ObservableObject {
                     var s = s
                     var h: (Float, Float, Float, Float, Float) = (0, 0, 0, 0, 0)
                     withUnsafeMutablePointer(to: &h) { $0.withMemoryRebound(to: Float.self, capacity: 5) { bae_harmonics_percent(&s, $0) } }
-                    DispatchQueue.main.async { self.harmonics = [h.0, h.1, h.2, h.3, h.4] }
+                    let each = (0..<3).map { b in [Float](unsafeUninitializedCapacity: 5) { p, n in n = bae_band_percent(&s, UInt32(b), p.baseAddress!) == 0 ? 5 : 0 } }
+                    DispatchQueue.main.async { self.harmonics = [h.0, h.1, h.2, h.3, h.4]; self.bandHarmonics = each }
                 }
             }
         }
@@ -274,10 +286,22 @@ struct Knob: View {
     let step: Double
     let format: (Double) -> String
     var tint: Color = .calm
+    var unit: String?   // given: the value can be typed too
     let onChange: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
-            HStack { Text(label).foregroundStyle(Color.ink); Spacer(); Text(format(value)).foregroundStyle(Color.soft).monospacedDigit() }
+            HStack(spacing: 4) {
+                Text(label).foregroundStyle(Color.ink)
+                Spacer()
+                if let unit {
+                    TextField("", value: Binding(get: { value }, set: { v in
+                        let n = min(max((v / step).rounded() * step, range.lowerBound), range.upperBound)
+                        if n != value { value = n; onChange() }
+                    }), format: .number.precision(.fractionLength(0...1)))
+                        .frame(width: 42).multilineTextAlignment(.trailing).accessibilityLabel(label)
+                    Text(unit).foregroundStyle(Color.soft)
+                } else { Text(format(value)).foregroundStyle(Color.soft).monospacedDigit() }
+            }
             Slider(value: Binding(get: { value }, set: { v in   // only a drag reports a change, not a preset setting the value
                 let n = (v / step).rounded() * step
                 if n != value { value = n; onChange() }
@@ -632,55 +656,61 @@ struct ResistorDrawing: View {
     }
 }
 
-/// popup.js drawCustomGraph: drag a bar up or down; above the line is in phase, below flipped.
-struct CustomBars: View {
-    let values: [Double]
-    let set: (Int, Double) -> Void
-    @State private var bar = -1
-    static let x0 = 34.0, w = 246.0, y0 = 8.0, h = 112.0
+/// The Saturator's colours: bass red to orange, mid yellow to green, treble blue to purple (popup.js SAT_COLOURS).
+let satColours: [[UInt32]] = [[0xE24B4A, 0xE5573C, 0xE8662F, 0xEB7826, 0xEF8A22], [0xE8C22E, 0xCDC42E, 0xB8C232, 0x8DBB3E, 0x639922],
+                              [0x378ADD, 0x4F80DC, 0x6A78DA, 0x7B6FD8, 0x8A5FD6]]
+func hzText(_ hz: Double) -> String { hz < 1000 ? "\(Int(hz)) Hz" : (hz / 1000).formatted(.number.precision(.fractionLength(0...1))) + " kHz" }
 
+/// popup.js drawSat: what each band takes, 20 Hz to 20 kHz; drag either handle to move where they meet.
+struct CrossoverGraph: View {
+    @ObservedObject var m: Model
+    @State private var drag = -1
+    static let h = 96.0
+    /// [bass, mid, treble] at hz in dB, from the same Butterworth filters dsp.rs runs; the mid is what they leave.
+    static func bands(_ xo: [Double], _ hz: Double) -> [Double] {
+        func f(_ fc: Double, _ high: Bool) -> (Double, Double) {
+            let w = hz / fc, re = 1 - w * w, im = 2.0.squareRoot() * w, d = re * re + im * im, n = high ? -w * w : 1
+            return (n * re / d, -n * im / d)
+        }
+        let l = f(xo[0], false), t = f(xo[1], true)
+        return [l, (1 - l.0 - t.0, -l.1 - t.1), t].map { 20 * log10(max(hypot($0.0, $0.1), 1e-6)) }
+    }
     var body: some View {
         GeometryReader { geo in
-            let k = geo.size.width / 300
+            let w = geo.size.width
+            let x = { (hz: Double) in log10(hz / 20) / 3 * w }, y = { (db: Double) in (6 - min(6, max(-30, db))) / 36 * Self.h }
             Canvas { ctx, _ in
-                ctx.scaleBy(x: k, y: k)
-                let mid = Self.y0 + Self.h / 2, at = { (v: Double) in mid - v / 10 * Self.h / 2 }
-                for (v, t) in [(10.0, "+10"), (5, "+5"), (0, "0"), (-5, "\u{2212}5"), (-10, "\u{2212}10")] {
-                    var p = Path(); p.move(to: CGPoint(x: Self.x0, y: at(v))); p.addLine(to: CGPoint(x: Self.x0 + Self.w, y: at(v)))
-                    ctx.stroke(p, with: .color(v == 0 ? .soft : .groove))
-                    ctx.draw(Text(t).font(.system(size: 11)).foregroundColor(.soft), at: CGPoint(x: Self.x0 - 12, y: at(v)))
+                func line(_ a: CGPoint, _ b: CGPoint) { var p = Path(); p.move(to: a); p.addLine(to: b); ctx.stroke(p, with: .color(.groove)) }
+                for hz in [100.0, 1000, 10000] {
+                    line(CGPoint(x: x(hz), y: 0), CGPoint(x: x(hz), y: Self.h))
+                    ctx.draw(Text(hzText(hz)).font(.system(size: 10)).foregroundColor(.soft), at: CGPoint(x: x(hz), y: Self.h + 9))
                 }
-                for (y, t) in [(Self.y0 + Self.h / 4, "in phase"), (Self.y0 + Self.h * 3 / 4, "flipped")] {
-                    var c = ctx
-                    c.translateBy(x: Self.x0 + Self.w + 12, y: y)
-                    c.rotate(by: .degrees(-90))
-                    c.draw(Text(t).font(.system(size: 10)).foregroundColor(.soft), at: .zero)
+                line(CGPoint(x: 0, y: y(0)), CGPoint(x: w, y: y(0)))
+                let at = stride(from: 0, through: w, by: 3).map { ($0, Self.bands(m.xo, 20 * pow(10, $0 / w * 3))) }
+                for b in 0..<3 {
+                    let off = m.bands[b].shape == "off", c = Color.bae(satColours[b][2], satColours[b][2])
+                    var top = Path()
+                    for (i, p) in at.enumerated() { let q = CGPoint(x: p.0, y: y(p.1[b])); i == 0 ? top.move(to: q) : top.addLine(to: q) }
+                    var fill = top
+                    fill.addLine(to: CGPoint(x: w, y: Self.h)); fill.addLine(to: CGPoint(x: 0, y: Self.h)); fill.closeSubpath()
+                    ctx.fill(fill, with: .color(c.opacity(off ? 0.06 : 0.22)))
+                    ctx.stroke(top, with: .color(c.opacity(off ? 0.45 : 1)), style: StrokeStyle(lineWidth: 1.5, dash: off ? [3, 3] : []))
                 }
-                let slot = Self.w / 5
-                for (i, v) in values.enumerated() {
-                    let x = Self.x0 + Double(i) * slot + slot * 0.2, bw = slot * 0.6
-                    let top = min(at(v), mid), height = max(1, abs(at(v) - mid))
-                    ctx.fill(Path(roundedRect: CGRect(x: x, y: top, width: bw, height: height), cornerRadius: 3), with: .color(i % 2 == 0 ? .calm : .asked))
-                    let n = Int(v.rounded())
-                    ctx.draw(Text(n > 0 ? "+\(n)" : n < 0 ? "\u{2212}\(-n)" : "0").font(.system(size: 11, weight: .semibold)).foregroundColor(.ink),
-                             at: CGPoint(x: x + bw / 2, y: v >= 0 ? top - 8 : top + height + 8))
-                    ctx.draw(Text(["2nd", "3rd", "4th", "5th", "6th"][i]).font(.system(size: 11)).foregroundColor(.soft),
-                             at: CGPoint(x: Self.x0 + Double(i) * slot + slot / 2, y: Self.y0 + Self.h + 20))
+                for hz in m.xo {
+                    let o = Path(ellipseIn: CGRect(x: x(hz) - 6, y: y(-3) - 6, width: 12, height: 12))
+                    ctx.fill(o, with: .color(.paper)); ctx.stroke(o, with: .color(.calm), lineWidth: 2)
                 }
             }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
                 .onChanged { g in
-                    let vx = g.location.x / k, vy = g.location.y / k
-                    if bar < 0 { bar = max(0, min(4, Int((g.startLocation.x / k - Self.x0) / (Self.w / 5)))) }
-                    let v = (max(-1, min(1, (Self.y0 + Self.h / 2 - vy) / (Self.h / 2))) * 10).rounded()
-                    _ = vx
-                    if v != values[bar] { set(bar, v) }
+                    if drag < 0 { drag = abs(g.startLocation.x - x(m.xo[0])) <= abs(g.startLocation.x - x(m.xo[1])) ? 0 : 1 }
+                    m.setXo(drag, 20 * pow(10, g.location.x / w * 3))
                 }
-                .onEnded { _ in bar = -1 })
+                .onEnded { _ in drag = -1 })
         }
-        .aspectRatio(2, contentMode: .fit)
-        .padding(.top, 10)
+        .frame(height: Self.h + 18).padding(.top, 10)
+        .accessibilityLabel("Bass below \(hzText(m.xo[0])), treble above \(hzText(m.xo[1]))")
     }
 }
 
@@ -689,8 +719,8 @@ struct HarmonicBars: View {
     var body: some View {
         Canvas { ctx, size in
             let left: CGFloat = 50, h = size.height - 30, top: CGFloat = 14
-            func lg(_ v: Double) -> CGFloat { CGFloat(max(0, (log10(max(v, 0.001)) + 3) / 4)) }
-            for t in [10.0, 1, 0.1, 0.01, 0.001] {
+            func lg(_ v: Double) -> CGFloat { CGFloat(max(0, (log10(max(v, 0.001)) + 3) / 5)) }
+            for t in [100.0, 10, 1, 0.1, 0.01, 0.001] {
                 let yy = top + h - lg(t) * h
                 var p = Path(); p.move(to: CGPoint(x: left, y: yy)); p.addLine(to: CGPoint(x: size.width, y: yy))
                 ctx.stroke(p, with: .color(.groove))
@@ -777,10 +807,12 @@ struct PlayerView: View {
     @State private var pasted = ""
     @State private var showPresets = true
     @State private var showCustomize = true
+    @State private var showOrder = false
     @AppStorage("toneOpen") private var toneOpen = true
     // Each effect card folds on its header; its round button alone turns it on or off.
     @AppStorage("bmOpen") private var bmOpen = true
     @AppStorage("harmOpen") private var harmOpen = true
+    @AppStorage("satOpen") private var satOpen = true
     @AppStorage("xfOpen") private var xfOpen = true
     @State private var warnedLevel = false
     @State private var askLevel = false
@@ -822,6 +854,7 @@ struct PlayerView: View {
                     .animation(.easeInOut(duration: 0.25), value: m.toneOn)
                 path.padding(.top, 12)
                 section("Presets", peek: m.name, open: $showPresets) { presets }
+                section("Sound path", peek: m.path == [0, 1, 2, 3, 5, 6] ? "" : "Your own order", open: $showOrder) { soundPath }
                 section("Customize", peek: "", open: $showCustomize) {
                     HStack { Text("Open at login"); Spacer(); BAESwitch(on: Binding(get: { m.openAtLogin }, set: { m.setOpenAtLogin($0) })) }.padding(.top, 10)
                 }
@@ -829,10 +862,14 @@ struct PlayerView: View {
             .padding(.horizontal, 16).padding(.vertical, 14)
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: m.bmOn)
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: m.harmOn)
+            .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: m.satOn)
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: m.xfOn)
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: toneOpen)
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in parts.refresh() }
+        .alert("What changed in your sound", isPresented: Binding(get: { m.news != nil }, set: { if !$0 { m.news = nil } })) {
+            Button("OK") { m.news = nil }
+        } message: { Text((m.news ?? "") + " Your old settings are kept on this Mac.") }
         .alert("Turn Tone off?", isPresented: $askLevel) {
             Button("Cancel", role: .cancel) {}
             Button("Turn off") { warnedLevel = true; m.toneOn = false }
@@ -917,6 +954,7 @@ struct PlayerView: View {
                 if toneOpen {
                     bmodeCard
                     harmonicsCard
+                    saturatorCard
                     crossfeedCard
                 } else {
                     foldedTone
@@ -932,13 +970,14 @@ struct PlayerView: View {
                         if looking { Text(pairingNote).font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4) }
                         Knob(label: "Gain", value: $m.gain, range: -20...20, step: 0.5, format: { $0 == 0 ? "0 dB" : "\($0 > 0 ? "+" : "")\($0.formatted()) dB" },
                              tint: m.gain > 0 ? .asked : .calm, onChange: m.changed)
-                        if m.gain > 0 && !m.guardOn {
+                        if m.gain > 0 && m.guardMode == 0 {
                             Text("Above 0 dB with the peak guard off, it will clip.").font(.system(size: 12)).foregroundStyle(Color.asked).padding(.top, 4)
                         }
-                        Picker("Peak guard", selection: Binding(get: { m.guardOn }, set: { m.guardOn = $0; m.changed() })) {
-                            Text("Intelligent (peak limiter)").tag(true); Text("Off").tag(false)
+                        Picker("Peak guard", selection: Binding(get: { m.guardMode }, set: { m.guardMode = $0; m.changed() })) {
+                            Text("Intelligent (peak limiter)").tag(1); Text("Gain limit").tag(2); Text("Off").tag(0)
                         }.padding(.top, 10)
-                        Text(m.guardOn ? "Holds peaks at −0.3 dBFS as they come, like a mastering limiter." : "Off: B-Mode and Harmonics can clip.")
+                        Text(["Off: B-Mode, Harmonics and the Saturator can clip.", "Holds peaks at −0.3 dBFS as they come, like a mastering limiter.",
+                              "Processes nothing: Gain never goes above 0 dB, and B-Mode makes 2 dB more room. Harmonics and the Saturator can still clip."][m.guardMode])
                             .foregroundStyle(Color.soft).padding(.top, 6)
                         Picker("Output rate", selection: $engine.outTarget) {
                             Text("Same as source").tag(0)
@@ -984,14 +1023,14 @@ struct PlayerView: View {
                                 .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
                         }.unused(!(64...1024).contains(engine.outTarget), "Used when the output rate is DSD.")
                         Group {
-                            Picker("Harmonics oversampling", selection: Binding(get: { m.os }, set: { m.os = $0; m.changed() })) {
+                            Picker("Oversampling", selection: Binding(get: { m.os }, set: { m.os = $0; m.changed() })) {
                                 Text("Auto (\(engine.oversampling(255))x)").tag(255)
                                 Text("Off").tag(0); Text("2x").tag(1); Text("4x").tag(2); Text("8x").tag(3); Text("16x").tag(4)
                             }.padding(.top, 10)
-                            Text("Room above 20 kHz for the harmonics Harmonics and the peak guard create, so they don't fold back as aliasing. B-Mode, Crossfeed and Gain create none, so they don't need it."
+                            Text("Room above 20 kHz for the harmonics Harmonics, the Saturator and the peak guard create, so they don't fold back as aliasing. B-Mode, Crossfeed and Gain create none, so they don't need it."
                                  + (m.os != 255 && engine.oversampling(m.os) < 1 << Int(m.os) ? " Runs at \(engine.oversampling(m.os))x now: at this processing rate more could be too much for a Mac." : ""))
                                 .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
-                        }.unused(!m.toneOn || !(m.harmOn || m.guardOn), "Used when Harmonics or the peak guard is on.")
+                        }.unused(!m.toneOn || !(m.harmOn || m.satOn || m.guardMode == 1), "Used when Harmonics, the Saturator or the peak guard is on.")
                     }
                 }
             }
@@ -1088,6 +1127,7 @@ struct PlayerView: View {
         let on: [(String, String)] = [
             m.bmOn ? ("B-Mode", "\(m.bmDb > 0 ? "+" : "")\(Int(m.bmDb)) dB at \(Int(m.bmHz)) Hz") : nil,
             m.harmOn ? ("Harmonics", modelName) : nil,
+            m.satOn ? ("Saturator", satText) : nil,
             m.xfOn ? ("Crossfeed", m.xfMode) : nil,
         ].compactMap { $0 }
         if on.isEmpty {
@@ -1179,7 +1219,7 @@ struct PlayerView: View {
     }
 
     private var modelName: String {
-        (tubes + others + sats).first { $0.0 == m.model }?.1 ?? "Custom"
+        (tubes + others).first { $0.0 == m.model }?.1 ?? ""
     }
 
     private var harmonicsCard: some View {
@@ -1190,21 +1230,10 @@ struct PlayerView: View {
                     Picker("Model", selection: Binding(get: { m.model }, set: { m.pickModel($0) })) {
                         Section("Tubes") { ForEach(tubes, id: \.0) { Text($0.1).tag($0.0) } }
                         Section("Other") { ForEach(others, id: \.0) { Text($0.1).tag($0.0) } }
-                        Section("Saturator") { ForEach(sats, id: \.0) { Text($0.1).tag($0.0) } }
-                        Section("Your own") { Text("Custom").tag("custom") }
                     }.padding(.top, 10)
-                    Knob(label: "Drive", value: $m.drive, range: 0...(m.isSaturator ? 24 : 5), step: 0.5, format: { "\($0.formatted()) dB" }, onChange: m.changed)
-                    if m.isSaturator {
-                        Knob(label: "High-pass", value: $m.hp, range: 60...1200, step: 10, format: { "\(Int($0)) Hz" }, onChange: m.changed)
-                    }
+                    Knob(label: "Drive", value: $m.drive, range: 0...12, step: 0.5, format: { "\($0.formatted()) dB" }, unit: "dB", onChange: m.changed)
                     Knob(label: "Mix", value: $m.mix, range: 0...100, step: 1, format: { "\(Int($0))%" }, onChange: m.changed)
-                    if m.model == "custom" {
-                        CustomBars(values: m.customValues, set: { m.setCustom($0, $1) })
-                        Text("Drag the bars: dB added to the \((tubes + others).first { $0.0 == m.tubeBase }?.1 ?? "300B")'s harmonics, below the line flipped.")
-                            .font(.system(size: 11.5)).foregroundStyle(Color.soft)
-                    } else {
-                        HarmonicBars(values: m.harmonics)
-                    }
+                    HarmonicBars(values: m.harmonics)
                     let total = sqrt(m.harmonics.reduce(0) { $0 + Double($1 * $1) })
                     let top = m.harmonics.firstIndex(of: m.harmonics.max() ?? 0) ?? 0
                     Text("Total harmonic \(String(format: "%.1f", total))%, mostly the \(["2nd", "3rd", "4th", "5th", "6th"][top]).")
@@ -1212,6 +1241,52 @@ struct PlayerView: View {
                 }.opacity(m.harmOn ? 1 : 0.5).transition(.opacity.combined(with: .move(edge: .top))) }
             }
         }
+    }
+
+    private var satText: String { ["stereo", "mid only", "side only"][m.through] }
+
+    /// The Saturator (popup.html #menu-sat): what goes through, where the bands meet, and each band's shape, drive and mix.
+    private var saturatorCard: some View {
+        PathCard(lit: m.satOn ? .glow : nil, offWire: !m.satOn, tapBubble: { m.satOn.toggle(); m.changed() }) {
+            VStack(alignment: .leading, spacing: 0) {
+                effectHeader("Saturator", satText, m.satOn, open: $satOpen)
+                if satOpen { VStack(alignment: .leading, spacing: 0) {
+                    Pills(items: [("0", "Stereo"), ("1", "Mid"), ("2", "Side")], selection: Binding(get: { "\(m.through)" }, set: { m.through = Int($0) ?? 0 }), onChange: { m.changed() })
+                    Text(["Left and right both go through the bands.", "Only the mid (vocals, kick, bass) goes through; the side stays clean.",
+                          "Only the side (width, reverb) goes through; the mid stays clean."][m.through])
+                        .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
+                    CrossoverGraph(m: m)
+                    HStack(alignment: .top, spacing: 8) { ForEach(0..<3, id: \.self) { bandControls($0) } }.padding(.top, 8)
+                }.opacity(m.satOn ? 1 : 0.5).transition(.opacity.combined(with: .move(edge: .top))) }
+            }
+        }
+    }
+
+    private func bandControls(_ b: Int) -> some View {
+        let off = m.bands[b].shape == "off", h = m.bandHarmonics[b], total = sqrt(h.reduce(0) { $0 + Double($1 * $1) })
+        return VStack(alignment: .leading, spacing: 4) {
+            Text(["Bass", "Mid", "Treble"][b]).fontWeight(.semibold)
+            Text(["below \(hzText(m.xo[0]))", "\(hzText(m.xo[0])) to \(hzText(m.xo[1]))", "above \(hzText(m.xo[1]))"][b]).font(.system(size: 10.5)).foregroundStyle(Color.soft).lineLimit(1)
+            Picker("Shape", selection: Binding(get: { m.bands[b].shape }, set: { m.bands[b].shape = $0; m.changed() })) {
+                Text("Off").tag("off")
+                Section("Saturators") { ForEach(sats, id: \.0) { Text($0.1).tag($0.0) } }
+                Section("Tubes") { ForEach(tubes, id: \.0) { Text($0.1).tag($0.0) } }
+                Section("Other") { ForEach(others, id: \.0) { Text($0.1).tag($0.0) } }
+            }.labelsHidden()
+            HStack(alignment: .bottom, spacing: 3) {   // 2nd to 6th, 0.001% to 100%
+                ForEach(0..<5, id: \.self) { i in
+                    RoundedRectangle(cornerRadius: 2).fill(Color.bae(satColours[b][i], satColours[b][i]).opacity(off ? 0.3 : 1))
+                        .frame(height: max(1, 36 * min(1, (log10(max(Double(h.count > i ? h[i] : 0), 0.001)) + 3) / 5)))
+                }
+            }.frame(height: 36, alignment: .bottom).accessibilityHidden(true)
+            Text(off ? "Clean." : "Total \(String(format: total < 1 ? "%.2f" : "%.1f", total))%").font(.system(size: 10.5)).foregroundStyle(Color.soft)
+            Group {
+                Knob(label: "Drive", value: $m.bands[b].drive, range: 0...12, step: 0.5, format: { "\($0)" }, unit: "dB", onChange: m.changed)
+                Knob(label: "Mix", value: $m.bands[b].mix, range: 0...100, step: 1, format: { "\($0)" }, unit: "%", onChange: m.changed)
+            }.disabled(off).opacity(off ? 0.45 : 1).controlSize(.small)
+        }
+        .padding(8).frame(maxWidth: .infinity, alignment: .leading)
+        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.groove))
     }
 
     private var crossfeedCard: some View {
@@ -1259,6 +1334,26 @@ struct PlayerView: View {
         .padding(.horizontal, 12).padding(.vertical, 10)
         .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.groove, lineWidth: 1))
         .padding(.top, 12)
+    }
+
+    /// The stages' order (popup.js showOrder).
+    private var soundPath: some View {
+        let path = m.path, after = path[((path.firstIndex(of: 6) ?? 0) + 1)...].map { stageNames[$0] }
+        return VStack(alignment: .leading, spacing: 4) {
+            ForEach(Array(path.enumerated()), id: \.element) { i, stage in
+                HStack {
+                    Text("\(i + 1). \(stageNames[stage])")
+                    Spacer()
+                    Button("↑") { m.move(stage, by: -1) }.disabled(i == 0).accessibilityLabel("Move \(stageNames[stage]) up")
+                    Button("↓") { m.move(stage, by: 1) }.disabled(i == path.count - 1).accessibilityLabel("Move \(stageNames[stage]) down")
+                }.controlSize(.small)
+            }
+            if !after.isEmpty {
+                Text("Peak guard isn't last: \(after.joined(separator: ", ")) can push the sound past its limit. BAE still holds it at full scale.")
+                    .font(.system(size: 12)).foregroundStyle(Color.asked)
+            }
+            if path != [0, 1, 2, 3, 5, 6] { Button("Usual order") { m.order = Array(0..<7); m.changed() }.controlSize(.small) }
+        }.padding(.top, 8)
     }
 
     private var presets: some View {
