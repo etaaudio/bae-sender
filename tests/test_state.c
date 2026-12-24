@@ -153,6 +153,19 @@ int main(void)
     xpc_release(xpc_connection_send_message_with_reply_sync(c, set));
     assert(st.s.gain_db == -3 && st.s.os == BAE_OS_AUTO);
     xpc_release(set);
+    /* refused, and no answer asked for (a BAE Player of another version sends its settings so): baed goes on */
+    static const char *const refused[] = { "settings", "iface", "ir", "sender_mode", "rx_pair", "rx_output", "group", "cycle", "autoswitch", "status", "nonsense", "" };
+    for (size_t i = 0; i < sizeof refused / sizeof *refused; i++) {
+        xpc_object_t m = xpc_dictionary_create(NULL, NULL, 0);
+        if (refused[i][0]) xpc_dictionary_set_string(m, "type", refused[i]);
+        xpc_dictionary_set_string(m, "value", "a,,b");
+        xpc_dictionary_set_data(m, "settings", "short", 5);
+        xpc_dictionary_set_data(m, "wav", "not a WAV", 9);
+        xpc_connection_send_message(c, m);
+        xpc_release(m);
+        assert(*send_ir(c, (const uint8_t *)"not a WAV", 9));   /* still there, and still says why when asked */
+    }
+    assert(st.s.gain_db == -3);
     bae_io_destroy(io); io = NULL;
     xpc_connection_cancel(c); xpc_connection_cancel(l);
     /* a file from a newer version (longer): not read at the wrong places, defaults instead */
