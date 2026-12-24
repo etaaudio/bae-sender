@@ -89,6 +89,16 @@ pub fn os_for_rate(fs: f32) -> usize {
     if fs < 88_200.0 { 3 } else if fs < 176_400.0 { 2 } else if fs < 352_800.0 { 1 } else { 0 }
 }
 
+/// The oversampling `os` asks for (log2, or OS_AUTO) as it runs at `fs`: at most 3.1 MHz, and 1.6 MHz
+/// where the effects themselves run past 500 kHz. Then two Dsps (a switch runs the old one and the new) take under
+/// half a core of an M1 with every effect on.
+pub fn os_used(fs: f32, os: u8) -> usize {
+    let mut k = if os == OS_AUTO { os_for_rate(fs) } else { os as usize };
+    let most = if fs > 500_000.0 { 1_600_000.0 } else { 3_100_000.0 };
+    while k > 0 && fs * (1 << k) as f32 > most { k -= 1 }
+    k
+}
+
 fn within(x: f32, lo: f32, hi: f32) -> bool { x.is_finite() && x >= lo && x <= hi }
 
 /// Checks every field (codes, indices, ranges, finiteness) before anything reaches dsp.rs.
@@ -128,7 +138,7 @@ fn to_dsp(s: &bae_settings, fs: f32) -> Option<Settings> {
         feed_res: s.feed_res,
         feed_src: s.feed_src,
         guard: s.guard == 1,
-        os: if s.os == OS_AUTO { os_for_rate(fs) } else { s.os as usize },
+        os: os_used(fs, s.os),
     })
 }
 
@@ -146,14 +156,19 @@ pub unsafe extern "C" fn bae_dsp_new(fs: f32, s: *const bae_settings) -> *mut Ds
 
 /// Applies new settings to a running Dsp, as the VST does every callback: no allocation; changes glide
 /// over dsp.rs's 30 ms fades. A new Harmonics curve costs well under a millisecond. Returns 0, or -1
-/// (and changes nothing) if `s` is invalid. `fs` must be the rate `d` was built for.
+/// (and changes nothing) if `s` is invalid. `fs` must be the rate `d` was built for. The oversampling stays what
+/// `d` was built with: changing it empties the filters, which jumps. Fade over to a new Dsp for that (app/io.c).
 #[no_mangle]
 pub unsafe extern "C" fn bae_dsp_set(d: *mut Dsp, fs: f32, s: *const bae_settings) -> i32 {
     let (Some(d), Some(s)) = (d.as_mut(), s.as_ref()) else { return -1 };
-    let Some(st) = to_dsp(s, fs) else { return -1 };
+    let Some(mut st) = to_dsp(s, fs) else { return -1 };
+    st.os = d.os();
     d.set(&st);
     0
 }
+
+#[no_mangle]
+pub unsafe extern "C" fn bae_dsp_os(d: *const Dsp) -> u32 { d.as_ref().map_or(0, |d| d.os() as u32) }
 
 /// Processes `frames` samples of left and right in place. No allocation.
 #[no_mangle]
@@ -215,6 +230,9 @@ pub unsafe extern "C" fn bae_tube_model(tube: u8, levels: *mut f32, phases: *mut
 
 #[no_mangle]
 pub extern "C" fn bae_os_for_rate(fs: u32) -> u32 { os_for_rate(fs as f32) as u32 }
+
+#[no_mangle]
+pub extern "C" fn bae_os_used(fs: u32, os: u8) -> u32 { os_used(fs as f32, os) as u32 }
 
 #[no_mangle]
 pub unsafe extern "C" fn bae_settings_default(out: *mut bae_settings) {
