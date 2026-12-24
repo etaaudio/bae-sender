@@ -49,6 +49,13 @@ typedef struct {
 _Static_assert((offsetof(state, proc) + 1) % _Alignof(state) != 0, "sender_mode sits in what was padding: the file's size is unchanged");
 static state st;
 
+/* The same, up to 0.3.5: bae_settings was 272 bytes. */
+typedef struct {
+    uint8_t s[272];
+    uint8_t rest[sizeof(state) - offsetof(state, tone)];   /* from tone on, as now */
+} state_v2;
+#define OLD_FILE STATE_FILE "-0.3.5"   /* a copy of the file as it was before the upgrade */
+
 /* The same, from before B-Mode's notch: bae_settings was 260 bytes, so everything after it sat 12
  * bytes earlier. load() reads these and carries them over. */
 typedef struct {
@@ -62,7 +69,8 @@ typedef struct {
 static bae_shm *shm;
 static size_t shm_size;
 static bae_io *io;
-static uint32_t built_rate, built_os = 0xffffffff;
+static uint32_t built_rate;
+static bae_settings built;   /* what the running build was made with */
 static int attaches;
 static uint32_t settings_rx;   /* settings messages from BAE Player */
 static dispatch_queue_t mq;   /* everything but the sender's thread and the effects */
@@ -74,6 +82,14 @@ static void save(void)
     if (!f) { perror(STATE_FILE); return; }
     int ok = fwrite(&st, sizeof st, 1, f) == 1;
     if (fclose(f) || !ok || rename(STATE_FILE ".tmp", STATE_FILE)) perror(STATE_FILE);
+}
+
+static void keep_old(const void *file, size_t n)
+{
+    FILE *f = fopen(OLD_FILE, "wbx");   /* the first upgrade's stays */
+    if (!f) return;
+    fwrite(file, n, 1, f);
+    fclose(f);
 }
 
 static void load(void)
@@ -89,6 +105,13 @@ static void load(void)
      * places, so it's left alone and baed starts from its defaults. */
     if (got == sizeof(state)) {   /* this version's */
         memcpy(&st, buf, sizeof st);
+    } else if (got == sizeof(state_v2)) {
+        /* 0.3.5's: a saturator moves out of Harmonics, custom harmonics go, drive ends at +12 dB */
+        memcpy(&st.s, buf, 272);
+        memcpy(&st.tone, buf + 272, sizeof(state_v2) - 272);
+        keep_old(buf, got);
+        bae_settings_upgrade(&st.s);
+        fprintf(stderr, "baed: settings from 0.3.5 or before carried over; the old file is kept as %s\n", OLD_FILE);
     } else if (got == 296 || got == 300 || got == sizeof(state_v1)) {   /* before out_hz, before filter, v1 */
         /* an older one (shorter still from before out_hz, filter or proc: those stay 0). Its settings'
          * last byte was padding, now `bell` (0: the shelf); the notch's other fields keep their defaults. */
@@ -98,6 +121,8 @@ static void load(void)
         st.tone = o.tone;
         memcpy(st.iface, o.iface, sizeof st.iface);
         st.out_hz = o.out_hz; st.filter = o.filter; st.modulator = o.modulator; st.proc = o.proc;
+        keep_old(buf, got);
+        bae_settings_upgrade(&st.s);
         fprintf(stderr, "baed: settings from an older version carried over\n");
     } else {
         fprintf(stderr, "baed: settings file of %zu bytes is from another version: starting from defaults\n", got);
@@ -106,13 +131,13 @@ static void load(void)
 }
 
 /* A new build for the rate the effects run at (the driver's, times the output factor), or for a
- * new oversampling (the only setting that needs one). */
+ * setting that needs one. */
 static void rebuild_if_needed(void)
 {
     uint32_t r = bae_src_out_rate();
     if (!r) r = atomic_load(&shm->rate);
     if (!r) r = 48000;
-    if (r == built_rate && st.s.os == built_os) return;
+    if (r == built_rate && !bae_needs_build(&built, &st.s)) return;
     bae_io_set_rate(io, r);
     bae_build *b = bae_build_new((float)r, &st.s);
     if (!b) {   /* without a build it's silent (io.c): plain sound until good settings come */
@@ -123,7 +148,7 @@ static void rebuild_if_needed(void)
     }
     if ((b = bae_io_publish(io, b))) bae_build_free(b);
     built_rate = r;
-    built_os = st.s.os;
+    built = st.s;
 }
 
 static void start_on(const char *i)
