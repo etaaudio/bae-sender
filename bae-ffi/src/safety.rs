@@ -227,3 +227,23 @@ fn safety_bass_keeps_its_level() {
         }
     }
 }
+
+// With nothing to bend, Harmonics and the guard add no level at any pitch: a style at 0% mix, at every oversampling.
+#[test]
+fn safety_level_is_flat() {
+    for (fs, os) in (0..=4).flat_map(|os| [(44100.0f64, os), (48000.0, os), (96000.0, os)]) {
+        for hz in [50.0, 200.0, 1000.0, 3000.0, 6000.0, 10000.0, 15000.0, 18000.0] {
+            let n = fs as usize;
+            let mut d = Dsp::new(fs as f32);
+            d.set(&Settings { harm: Harm::Tube(0), mix: 0.0, os, ..Settings::default() });
+            d.reset();
+            let mut l: Vec<f32> = (0..2 * n).map(|i| (0.1 * (2.0 * PI * hz * i as f64 / fs).sin()) as f32).collect();
+            let mut r = l.clone();
+            d.process(&mut l, &mut r);
+            let (mut re, mut im) = (0.0, 0.0);
+            for (i, v) in l[n..].iter().enumerate() { let p = 2.0 * PI * hz * i as f64 / fs; re += *v as f64 * p.cos(); im += *v as f64 * p.sin(); }
+            let off = db((re * re + im * im).sqrt() * 20.0 / n as f64);
+            assert!(off.abs() < 0.01, "{hz} Hz at {fs}, {}x: {off:+.3} dB", 1 << os);
+        }
+    }
+}

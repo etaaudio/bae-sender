@@ -12,25 +12,25 @@ The table has the worst of all of them.
 
 | Style, full drive | DC | below 20 Hz | DC, gain +20 dB | below 20 Hz, gain +20 dB |
 |---|---|---|---|---|
-| Off | -186 | -125 | -76 | -63 |
-| 300B | -178 | -59 | -65 | -55 |
-| 845 | -174 | -60 | -67 | -56 |
-| 6SN7 | -179 | -52 | -62 | -48 |
-| 12AU7 | -174 | -51 | -62 | -48 |
-| Tape | -178 | -87 | -74 | -59 |
-| Vinyl | -182 | -62 | -69 | -58 |
-| Custom | -182 | -42 | -58 | -40 |
-| Soft | -91 | -63 | -61 | -43 |
-| Hard | -99 | -59 | -60 | -40 |
-| Asymmetric | -100 | -41 | -60 | -41 |
-| Gentle | -83 | -61 | -60 | -41 |
+| Off | -183 | -127 | -76 | -63 |
+| 300B | -183 | -59 | -65 | -55 |
+| 845 | -179 | -60 | -67 | -56 |
+| 6SN7 | -178 | -52 | -62 | -48 |
+| 12AU7 | -178 | -51 | -62 | -48 |
+| Tape | -175 | -87 | -72 | -59 |
+| Vinyl | -181 | -62 | -69 | -58 |
+| Custom | -180 | -42 | -58 | -40 |
+| Soft | -90 | -62 | -61 | -43 |
+| Hard | -96 | -58 | -60 | -40 |
+| Asymmetric | -111 | -41 | -60 | -41 |
+| Gentle | -95 | -59 | -60 | -41 |
 
 At higher processing rates, with B-Mode on:
 
 | Style | DC | below 20 Hz |
 |---|---|---|
-| Soft with B-Mode, processed at 192 kHz | -99 | -74 |
-| 300B with B-Mode, processed at 192 kHz | -194 | -84 |
+| Soft with B-Mode, processed at 192 kHz | -98 | -74 |
+| 300B with B-Mode, processed at 192 kHz | -186 | -84 |
 | Soft with B-Mode, processed at 768 kHz | -102 | -74 |
 | 300B with B-Mode, processed at 768 kHz | -215 | -84 |
 | Soft with B-Mode, processed at 1536 kHz | -104 | -73 |
@@ -59,18 +59,30 @@ changed how loud bass is, more with more drive. The largest changes, against no 
 | Saturators, +6 dB, high-pass 20 Hz | -16.9 | -2.9 | -0.9 | -0.5 | +0.3 |
 | All of them, 0.3.3 | -0.2 | 0 | 0 | 0 | 0 |
 
-The clip guard still adds 0.3 dB, the same at every note, while it works.
+0.3.2 was also 0.3 dB louder at every note with the clip guard on. With nothing to bend, the level is now within 0.01 dB
+from 50 Hz to 18 kHz at every oversampling.
 
 **Changes while playing:** every style to every other, drive, mix, gain, B-Mode, crossfeed and the guard leave less than
 -20 dBFS below 5 Hz, and no step larger than 3 times a 50 Hz tone's own. Before, 84 of these changes jumped, the worst by
 47 times. When sound stops, what the effects still hold is gone within half a second, and not-a-number, infinite or absurdly loud input never reaches the output.
 
+**Changing the oversampling while playing** (`tests/test_switch.c`): up to 0.3.2 the filters were emptied in the middle of
+the sound, before the fade to the new setting began. The sound jumped by 0.45 to 1.18, where full scale is 1: ten to
+hundreds of times its own steps, with every style and with the peak guard alone. Now the old setting plays on until
+the new one has faded in, and the largest step is the sound's own. Every setting to every other, 12 styles, 5 rates.
+
+**Too much for the Mac:** oversampling is held to what fits twice in half a core of an M1 (a switch runs two at once): 16x
+up to 192 kHz, 8x at 384, 2x at 768, none above. If sound still can't be worked out in time, it fades to silence for
+5 seconds and tries again.
+
 **The whole path, with the upsamplers** (`tests/test_amp.c`): bass and a 1 kHz tone through Asymmetric at full drive, to
 48 and 192 kHz with each filter, processed at up to 768 kHz, and as DSD64 and DSD256. 0.3.1 sent DC at -17 dBFS with
-every one of them; now it's -104 or lower. Changing between them while playing leaves less than -28 dBFS below 5 Hz.
+every one of them; now it's -104 or lower. Changing between them, a late source or another source rate leaves less than
+-28 dBFS below 5 Hz and no jump: every cut is a 4 ms fade, a stream fades out before its format changes, and while
+the effects are built for a new rate it's silent (before, the plain sound played, at full level whatever the gain).
 
-**The amp:** one amp rebooted to protect itself with Asymmetric and the upsamplers on. The DC above is the likely cause.
-It wasn't measured on the amp.
+**The amp:** one amp rebooted to protect itself with Asymmetric and the upsamplers on, when some of the oversampling
+settings were chosen. The jump above is the likely cause, with the DC. Neither was measured on the amp.
 
 ## Aliasing
 
