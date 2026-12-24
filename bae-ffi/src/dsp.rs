@@ -397,8 +397,9 @@ fn highpass_coefs(fs: f64, hz: f64) -> ([f64; 3], [f64; 3]) {
 }
 
 // A curve that bends one side of the wave more than the other makes DC, and the difference between two
-// notes, which can lie below hearing: both can make an amp protect itself. This takes them out of what a
-// stage added (after - before), so bass in the music itself passes as it was. 4th-order, below 20 Hz.
+// notes, which can lie below hearing: both can make an amp protect itself. A 4th-order high-pass at 20 Hz.
+// After Harmonics it takes the whole stage: only what the stage added, and the filter's turn of phase at 50 Hz would
+// change how loud driven bass is. The clip guard adds little, so there it's only that, and no peak moves.
 #[derive(Clone, Copy)]
 struct NoRumble([[Bq64; 2]; 2]);
 
@@ -416,10 +417,9 @@ impl NoRumble {
     }
     fn reset(&mut self) { self.0.iter_mut().flatten().for_each(Bq64::reset) }
     #[inline]
-    fn run(&mut self, ch: usize, after: f32, before: f32) -> f32 {
-        let d = after as f64 - before as f64;
+    fn run(&mut self, ch: usize, x: f64) -> f32 {
         let [a, b] = &mut self.0[ch];
-        (after as f64 - (d - b.run64(a.run64(d)))) as f32
+        b.run64(a.run64(x)) as f32
     }
 }
 
@@ -694,7 +694,7 @@ impl Dsp {
                 let (now, old) = (&self.now, if n < 1.0 { Some((&self.old, n)) } else { None });
                 let ([hl, hr], [wl, wr]) = (&mut self.hp, &mut self.was);
                 let [a, b] = self.hos.run([x, y], k, |[u, v]| [shape(now, old, hl, wl, u), shape(now, old, hr, wr, v)]);
-                let (a, b) = (self.added.run(0, a, x), self.added.run(1, b, y));
+                let (a, b) = (self.added.run(0, a as f64), self.added.run(1, b as f64));
                 x += w * (a - x);
                 y += w * (b - y);
             }
@@ -745,7 +745,10 @@ impl Dsp {
                 }); // the down-filter rings past the clip, up to +2 dB: Limiter takes that
                 // Against the slowly moving gain, so the gain's own wobble counts as made here too.
                 self.slow_g += (g - self.slow_g) * self.slow_k;
-                let (a, b) = (self.guarded.run(0, a, x * self.slow_g), self.guarded.run(1, b, y * self.slow_g));
+                let (a, b) = {
+                    let (u, v) = ((x * self.slow_g) as f64, (y * self.slow_g) as f64);
+                    ((u + self.guarded.run(0, a as f64 - u) as f64) as f32, (v + self.guarded.run(1, b as f64 - v) as f64) as f32)
+                };
                 x += w * (a - x);
                 y += w * (b - y);
             }
