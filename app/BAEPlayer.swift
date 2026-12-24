@@ -817,7 +817,7 @@ struct PlayerView: View {
     private var sound: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
-                if parts.state != .ok { installCard.padding(.bottom, 12) }
+                if parts.state != .ok || parts.error != nil || engine.state == .paused(.noService) { installCard.padding(.bottom, 12) }
                 toneTile
                     .animation(.easeInOut(duration: 0.25), value: m.toneOn)
                 path.padding(.top, 12)
@@ -849,6 +849,8 @@ struct PlayerView: View {
                                "This copy of BAE Player is older than the BAE output and service on this Mac. Open the newer BAE Player, or download the latest, and delete this one.")
         case .outdated: ("Update BAE's driver and service",
                          "This BAE Player is newer than the BAE output on this Mac. Updating asks for your password; sound stops for a moment.")
+        case .ok: ("BAE's background service isn't running",
+                   "BAE can't play without it. Repair puts BAE's driver and service in place again and starts them; your settings and pairing stay. It asks for your password; sound stops for a moment.")
         default: ("Install BAE's driver and service",
                   "BAE Player adds the BAE output to Sound settings and starts BAE's background service. It asks for your password once; sound stops for a moment.")
         }
@@ -857,7 +859,7 @@ struct PlayerView: View {
             Text(body).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
             if parts.state != .notInApplications && parts.state != .newerInstalled {
                 HStack(spacing: 10) {
-                    Button(parts.state == .outdated ? "Update" : "Install") { parts.install() }
+                    Button(parts.state == .outdated ? "Update" : parts.state == .ok ? "Repair" : "Install") { parts.install() }
                         .buttonStyle(.borderedProminent).tint(.glow).disabled(parts.busy)
                     if parts.busy { ProgressView().controlSize(.small) }
                 }.padding(.top, 2)
@@ -1072,7 +1074,7 @@ struct PlayerView: View {
         switch engine.state {
         case .playing: return "Playing through BAE" + (engine.guardDB > 0.05 ? " · peak guard holding back \(String(format: "%.1f", engine.guardDB)) dB" : "")
         case .idle: return "Waiting for apps to play to BAE"
-        case .paused(.noService): return parts.state == .ok ? "BAE's background service isn't running. Restart the Mac, or use Update above if it appears." : "BAE's background service isn't installed yet: see above."
+        case .paused(.noService): return parts.state == .ok ? "BAE's background service isn't running: see above." : "BAE's background service isn't installed yet: see above."
         case .paused(.noDriver): return "The BAE device hasn't connected to baed. Reinstall eta-bae (make install)."
         default: return "Audio engine: " + stateText
         }
