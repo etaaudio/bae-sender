@@ -59,6 +59,7 @@ void status_publish(const char *status, const char *peers, const char *interface
 bool status_take_unpair(void) { return atomic_exchange(&unpair_asked, 0); }
 uint32_t status_take_cycle(void) { return atomic_exchange(&cycle_asked, 0); }
 uint32_t status_take_rx_buffer(void) { return atomic_exchange(&rx_buffer_asked, 0); }
+int status_take_rx_block(void) { return -1; }   /* the receiver's USB cycle: ETA Player changes it, not BAE */
 int status_take_dsd(void) { return atomic_exchange(&dsd_asked, 0) - 1; }
 int status_take_autoswitch(void) { return atomic_exchange(&autoswitch_asked, 0) - 1; }
 int status_take_mode(void) { return atomic_exchange(&mode_asked, 0) - 1; }

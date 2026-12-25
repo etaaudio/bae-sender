@@ -157,6 +157,8 @@ uint32_t bae_rs_run(bae_rs *r, const float *in, uint32_t frames, float *out)
         hr[r->pos] = hr[r->pos + T] = in[2 * f + 1];
         const float *a = hl + r->pos, *b = hr + r->pos;
         for (; r->acc < r->l; r->acc += r->m) {   /* every output that falls before the next input */
+            /* the sums may be added in any order, so in vectors: 6 to 10 times faster; differs by rounding, about -170 dB */
+            #pragma clang fp reassociate(on)
             const float *h = r->ph + (size_t)r->acc * T;
             float x = 0, y = 0;
             for (uint32_t j = 0; j < T; j++) { x += h[j] * a[j]; y += h[j] * b[j]; }
