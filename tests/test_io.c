@@ -39,13 +39,35 @@ int main(void)
     char msg[256];
     assert(bae_preset_parse("#v=1&n=Default&xf=light&bm=40&bdb=6", &s, msg, sizeof msg) == 0);
 
-    /* 1. No build: output equals input exactly. */
+    /* 1. Tone on, no build yet (the service just started): silent, as the plain sound can be far louder than the effects'.
+     * Then up from silence, never above the effects' own level. Tone off: the plain sound, no build needed. */
+    bae_settings q = s;
+    q.gain_db = -20; q.bmode = 0; q.feed = BAE_FEED_OFF;
     bae_io *io = bae_io_create(1024);
     sine(in, FS / 4, 1000, 0.5f);
     run(io, in, out, FS / 4);
-    assert(memcmp(in, out, sizeof(float) * 2 * (FS / 4)) == 0);
+    for (int i = 0; i < FS / 2; i++) assert(out[i] == 0);
+    assert(bae_io_publish(io, bae_build_new(FS, &q, NULL)) == NULL);
+    run(io, in, out, FS / 4);
+    for (int i = 0; i < FS / 2; i++) assert(fabsf(out[i]) < 0.055f);
+    assert(rms(out, FS / 8, FS / 4) > 0.03f);
+    bae_io_destroy(io);
+    io = bae_io_create(1024);
+    bae_io_set_on(io, 0);
+    run(io, in, out, FS / 4);
+    for (int i = FS / 50 + B; i < FS / 4; i++) assert(out[2 * i] == in[2 * i]);
+    bae_io *off = bae_io_create(1024);   /* Tone off and a build at once: only the 20 ms fade-in */
+    bae_io_set_on(off, 0);
+    assert(bae_io_publish(off, bae_build_new(FS, &q, NULL)) == NULL);
+    run(off, in, out, FS / 4);
+    for (int i = FS / 50 + 1; i < FS / 4; i++) assert(out[2 * i] == in[2 * i]);
+    bae_io_destroy(off);
+    bae_io_set_on(io, 1);   /* on, still no build: fades to silence */
+    run(io, in, out, FS / 4);
+    for (int i = 1; i < FS / 4; i++) assert(fabsf(out[2 * i] - out[2 * i - 2]) < 0.07f);
+    for (int i = FS / 50 + B; i < FS / 4; i++) assert(out[2 * i] == 0);
 
-    /* 2. With a build, after the 20 ms fade-in: exactly what the DSP outputs on its own. */
+    /* 2. With a build, after the 50 ms warm-up and the 20 ms fade-in: exactly what the DSP outputs on its own. */
     bae_build *b = bae_build_new(FS, &s, NULL);
     assert(b && bae_io_publish(io, b) == NULL);
     run(io, in, out, FS / 4);
@@ -54,7 +76,7 @@ int main(void)
     for (int i = 0; i < FS / 4; i++) { l[i] = in[2 * i]; r[i] = in[2 * i + 1]; }
     bae_dsp_process(d, l, r, FS / 4);
     bae_dsp_free(d);
-    for (int i = FS / 50 + B; i < FS / 4; i++) assert(out[2 * i] == l[i] && out[2 * i + 1] == r[i]);
+    for (int i = FS / 20 + FS / 50 + B; i < FS / 4; i++) assert(out[2 * i] == l[i] && out[2 * i + 1] == r[i]);
 
     /* 3. A new build with the same settings: warm-up then linear crossfade; a 1 kHz sine keeps its level. */
     sine(in, FS, 1000, 0.5f);
@@ -87,11 +109,12 @@ int main(void)
     assert(bae_io_faded_out(io));
     for (int i = FS / 50 + B; i < FS / 10; i++) assert(out[2 * i] == in[2 * i]);
 
-    /* 7. A rate change drops the active build at once: dry until a build for the new rate arrives. */
+    /* 7. A rate change drops the active build at once: silent until a build for the new rate arrives. */
     bae_io_set_on(io, 1);
     bae_io_set_rate(io, 96000);
     run(io, in, out, B);
-    assert(memcmp(in, out, sizeof(float) * 2 * B) == 0);
+    run(io, in, out, FS / 10);
+    for (int i = FS / 25 + B; i < FS / 10; i++) assert(out[2 * i] == 0);   /* 20 ms at 96 kHz */
     old = bae_io_take_retired(io);
     assert(old);
     bae_build_free(old);

@@ -24,8 +24,8 @@ struct bae_io {
     bae_build *active, *warming, *to_retire;
     uint32_t warm_left, fade_left, fade_len, silent;
     float g;                                  /* Tone fade, 0 dry .. 1 wet */
-    float v;                                  /* 0 while a new rate waits for its build, then up over 20 ms */
-    int waiting;
+    float v;                                  /* 0 while Tone is on with no build for the rate, then up over 20 ms */
+    int waiting;                              /* Tone is on and there's no build */
     uint32_t hold;                            /* the new build runs this much longer before it's heard */
     /* shared */
     _Atomic(bae_build *) pending, retired;
@@ -59,8 +59,7 @@ bae_io *bae_io_create(uint32_t max_frames)
     io->max = max_frames;
     io->dl = mem; io->dr = mem + max_frames; io->al = mem + 2 * max_frames;
     io->ar = mem + 3 * max_frames; io->bl = mem + 4 * max_frames; io->br = mem + 5 * max_frames;
-    io->v = 1;
-    atomic_store(&io->on, 1);
+    atomic_store(&io->on, 1);   /* v is 0: silent until the first build, or Tone off */
     atomic_store(&io->fs, 48000);
     mach_timebase_info(&io->tb);
     return io;
@@ -209,9 +208,9 @@ static void chunk(bae_io *io, const float *in, float *out, uint32_t n, uint32_t 
         float l = io->dl[i], r = io->dr[i];
         if (io->active && io->g >= 1.0f) { l = io->al[i]; r = io->ar[i]; }   /* exactly the DSP's output */
         else if (io->active && io->g > 0) { l += io->g * (io->al[i] - l); r += io->g * (io->ar[i] - r); }
-        if (io->waiting && target == 0.0f && io->active) io->waiting = 0;   /* Tone went off meanwhile */
         if (io->hold) io->hold--;
-        else if (!io->waiting && io->v < 1) io->v = fminf(1, io->v + step);
+        else if (io->waiting) io->v = fmaxf(0, io->v - step);
+        else if (io->v < 1) io->v = fminf(1, io->v + step);
         out[2 * i] = zeros ? 0.0f : io->v * l;
         out[2 * i + 1] = zeros ? 0.0f : io->v * r;
     }
@@ -235,23 +234,26 @@ OSStatus bae_io_proc(AudioObjectID dev, const AudioTimeStamp *now, const AudioBu
     uint32_t frames = in->mBuffers[0].mDataByteSize / 8;
     if (frames > out_frames) frames = out_frames;
     uint32_t fs = atomic_load_explicit(&io->fs, memory_order_relaxed);
+    int on = atomic_load_explicit(&io->on, memory_order_relaxed);
 
     /* A build for another rate is never used: drop it. */
     if (io->active && io->active->fs != (float)fs && !io->to_retire) {
         io->to_retire = io->active; io->active = NULL;
-        if (io->g > 0) { io->waiting = 1; io->v = 0; }   /* the cut itself: source_bae.c smooths it */
+        if (io->g > 0) io->v = 0;   /* the cut itself: source_bae.c smooths it */
     }
     if (io->warming && io->warming->fs != (float)fs && !io->to_retire) { io->to_retire = io->warming; io->warming = NULL; }
     retire(io);
     if (!io->warming && !io->to_retire) {
         bae_build *p = atomic_exchange_explicit(&io->pending, NULL, memory_order_acquire);
         if (p && p->fs != (float)fs) io->to_retire = p;
-        else if (p && !io->active) {   /* from dry: the Tone fade brings it in; from a rate change: up from silence, warmed up */
+        else if (p && !io->active) {   /* from dry: the Tone fade brings it in; from silence: warmed up, then up over 20 ms */
             io->active = p;
-            if (io->waiting) { io->waiting = 0; io->hold = fs / 20; io->g = atomic_load_explicit(&io->on, memory_order_relaxed) ? 1.0f : 0.0f; }
+            if (io->v == 0) { io->hold = on ? fs / 20 : 0; io->g = on ? 1.0f : 0.0f; }
         }
         else if (p) { io->warming = p; io->warm_left = fs / 20; io->fade_len = fs / 50; io->fade_left = 0; }
     }
+
+    io->waiting = on && !io->active;
 
     take_settings(io, fs);
     for (uint32_t done = 0; done < frames;) {
