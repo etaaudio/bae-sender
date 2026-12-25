@@ -54,6 +54,7 @@ static _Atomic uint32_t given_rate, given_phys;        /* what drv_get_format la
 static _Atomic uint32_t want_rate, want_phys;          /* what the settings ask for: until it's given, silence */
 static _Atomic uint32_t over_count;
 static _Atomic uint64_t read_at;                       /* mach time of the last drv_read */
+static _Atomic bool hush;                              /* the receiver is being updated: fade out and stay silent */
 static _Atomic int quiet;                              /* faded out, for the change of format */
 static _Atomic int filter_kind = BAE_RS_LINEAR, mod_kind = BAE_SDM_STANDARD;
 static _Atomic uint32_t proc_factor = 1;   /* processing rate: 1 the rate above, else this many times the source */
@@ -86,6 +87,7 @@ static double owed_ms;   /* audio due after this drv_read that the next ones ask
 static bool heard;   /* any non-zero sample from the apps in the last drv_read */
 
 bool bae_src_heard(void) { return heard; }
+void bae_src_hush(bool on) { atomic_store(&hush, on); }
 
 void bae_src_init(bae_shm *s, bae_io *i) { shm = s; io = i; }
 void bae_src_set_target(uint32_t hz) { atomic_store(&target, hz); }
@@ -441,7 +443,7 @@ void drv_read(eta_format w, uint8_t *out, uint32_t frames, uint32_t owed)
         filter_ready = 1;
         cut_here(&out_cut, kind == PCM ? p : p * 8);
     }
-    bool m = over_left || atomic_load(&want_rate) != gr || atomic_load(&want_phys) != gp || (gr && gr != wire);
+    bool m = over_left || atomic_load(&hush) || atomic_load(&want_rate) != gr || atomic_load(&want_phys) != gp || (gr && gr != wire);
     if (m != was_mute) cut_here(&out_cut, kind == PCM ? p : p * 8);
     mute = was_mute = m;
     atomic_store(&quiet, m && !out_cut.left);

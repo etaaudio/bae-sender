@@ -11,6 +11,7 @@
 #include "eta_proto.h"
 #include "io.h"
 #include "sender.h"
+#include "update.h"
 #include <ctype.h>
 #include <dispatch/dispatch.h>
 #include <ifaddrs.h>
@@ -280,7 +281,7 @@ static uint64_t now_s(void) { return clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1
 static void auto_tick(void)
 {
     static uint64_t since, wired_tried;
-    if (strcmp(st.iface, "auto")) return;
+    if (strcmp(st.iface, "auto") || bae_updating()) return;   /* the receiver restarts for its update: its cable comes back */
     char c[8][32];
     int n = candidates(c, 8), at = -1;
     for (int k = 0; k < n; k++) if (!strcmp(c[k], cur)) at = k;
@@ -422,6 +423,37 @@ static void refuse(xpc_object_t r, const char *why)
     else fprintf(stderr, "baed: refused: %s\n", why);
 }
 
+/* "update": an update file for the receiver (SPEC 7.5), open in "fd". It's read whole here: BAE Player may close or move
+ * it then. With "ask", nothing starts: the reply says which version it would install. */
+static void on_update(xpc_object_t msg, xpc_object_t r)
+{
+    const char *err = "The file can't be read.";
+    int fd = xpc_dictionary_dup_fd(msg, "fd");
+    off_t len = fd < 0 ? 0 : lseek(fd, 0, SEEK_END);
+    uint8_t *file = NULL;
+    if (len > 256 << 20) err = "This isn't an update file.";
+    else if (len > 0 && (file = malloc((size_t)len))) {
+        off_t got = 0;
+        ssize_t n;
+        while (got < len && (n = pread(fd, file + got, (size_t)(len - got), got)) > 0) got += n;
+        if (got < len) { free(file); file = NULL; }
+    }
+    if (fd >= 0) close(fd);
+    eta_update what;
+    bool ask = xpc_dictionary_get_bool(msg, "ask");
+    if (file) err = bae_update_start(file, (size_t)len, ask ? &what : NULL);
+    if (err) refuse(r, err);
+    else if (ask && r) xpc_dictionary_set_string(r, "version", what.version);
+}
+
+/* What would get in the way of the receiver's update */
+static bool changes_receiver(const char *t)
+{
+    static const char *const all[] = { "rx_pair", "rx_output", "group", "cycle", "rx_buffer", "autoswitch", "dsd", "sender_mode", "unpair", "update" };
+    for (size_t i = 0; i < sizeof all / sizeof *all; i++) if (!strcmp(t, all[i])) return true;
+    return false;
+}
+
 static void on_app(xpc_connection_t p, xpc_object_t msg)
 {
     /* settings, tone, iface and others come without asking for a reply: r is NULL for them. */
@@ -433,6 +465,11 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
         char *j = status_json();
         xpc_dictionary_set_string(r, "json", j ? j : "{}");
         free(j);
+    } else if (bae_updating() && changes_receiver(t)) {
+        refuse(r, "the receiver is being updated: wait until that is done");
+    } else if (!strcmp(t, "update")) {
+        if (is_admin(p)) on_update(msg, r);
+        else refuse(r, "needs an administrator");
     } else if (!strcmp(t, "settings")) {
         size_t n = 0;
         const void *d = xpc_dictionary_get_data(msg, "settings", &n);
@@ -460,6 +497,8 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
         const char *i = xpc_dictionary_get_string(msg, "iface");
         if (!i || !*i || strlen(i) >= sizeof st.iface || strchr(i, '/')) {
             refuse(r, "bad interface name");
+        } else if (bae_updating() && strcmp(i, st.iface)) {
+            refuse(r, "the receiver is being updated: wait until that is done");
         } else if (strcmp(i, st.iface)) {
             snprintf(st.iface, sizeof st.iface, "%s", i);
             save();
@@ -560,6 +599,7 @@ int main(void)
     dispatch_source_set_event_handler(t, ^{
         static int ticks;
         if (++ticks % 10 == 0) auto_tick();
+        bae_update_tick();
         rebuild_if_needed();   /* an app changed BAE's rate, or the output rate changed */
         static uint32_t over;
         if (bae_src_overloads() != over) { over = bae_src_overloads(); fprintf(stderr, "baed: too much for this Mac: silent for 5 s; choose a lower processing or output rate\n"); }

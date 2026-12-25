@@ -2,7 +2,7 @@
 
 **BAE's sound for [ETA](https://github.com/etaaudio/ETA).** A second output on your Mac, **BAE**, next to ETA's own output. Play to it and your music goes to your ETA receiver through BAE's tone controls; play to ETA's own output for bit-perfect sound, as before. Nothing in ETA changes.
 
-> **Version 1.1.1.** Apple Silicon Macs with macOS 14.2 or later, and an ETA receiver. Like ETA, there's no authentication or encryption on the network: use it on a direct cable or a home network you trust. The installer isn't notarized yet.
+> **Version 1.1.8.** Apple Silicon Macs with macOS 14.2 or later, and an ETA receiver. Like ETA, there's no authentication or encryption on the network: use it on a direct cable or a home network you trust. The installer isn't notarized yet.
 
 ## The ETA system
 
@@ -32,7 +32,9 @@ BAE Sender imports [eta-sender](https://github.com/etaaudio/eta-sender), which i
 - **Output rate:** the source's rate, any PCM rate the DAC lists, or **DSD64 to DSD1024** (native, or DoP where the DAC has no native DSD), from what the receiver reports. The audio is upsampled once, before the effects, with your choice of filter (linear phase, long linear phase, minimum phase, Sinc); DSD goes through a 5th- or 7th-order noise-shaping modulator.
 - **Its own ETA sender:** BAE pairs with the receiver like a second computer. The receiver plays whichever sender started music last, so BAE and ETA take turns without switching anything. Turn that receiver off and another on, and the music follows by itself; BAE Player says so, and has a switch to turn that off. Mind the volume: the other amp may be louder.
 - **Network:** Automatic (wired first, switching after 2 s without the receiver) or a fixed interface.
-- **ETA Player's settings, all in view:** receiver status, Sender mode, send cycle, receiver buffer, DSD, network path, receivers and outputs sit beside the tone controls. It's ETA Player's own panel, built from ETA, so the two stay the same. Playing files from a playlist is ETA Player's; BAE plays what your apps play.
+- **ETA Player's settings, all in view:** receiver status, Sender mode, send cycle, receiver buffer, DSD, network path, receivers and outputs sit beside the tone controls. It's ETA Player's own panel, built from ETA, so the two stay the same: how it plays at a glance, and Quick, Everyday or Safest.
+- **Updates, only when you press the button:** *Check for update* under the receiver updates a βETA OS or Lyte OS receiver over the network (or choose its `.update` file); *Check for Updates…* in the BAE Player menu updates BAE.
+- **No playlist:** playing files from a playlist is ETA Player's; BAE plays what your apps play.
 - **No permission prompts:** apps play to the BAE device and its driver hands the audio straight to the BAE service, as ETA's driver does for ETA's.
 
 ## Install
