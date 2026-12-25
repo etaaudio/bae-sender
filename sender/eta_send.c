@@ -3,6 +3,7 @@
  * eta-send would exit; eta_send_stop() ends it; no signal handlers. Its saved settings sit beside the DEVICE_ID file.
  * SPDX-License-Identifier: MPL-2.0 */
 #include "source_drv.h"
+#include <poll.h>
 #include <setjmp.h>
 #include <signal.h>
 #include <stdbool.h>
@@ -20,18 +21,28 @@
 #define Sleep(ms) nanosleep(&(struct timespec){ (ms) / 1000, (long)((ms) % 1000) * 1000000 }, NULL)
 void bae_sender_name(char *out, size_t cap);
 bool bae_src_heard(void);
+void bae_src_hush(bool on);
 #define host_name bae_sender_name   /* "BAE on <Computer Name>", told apart from the Mac's ETA */
 #define host_heard bae_src_heard    /* judged before the effects and DSD: DSD is never all zero bytes, even for silence */
 static const char *host_state_dir(void);
+/* An update of the receiver runs beside ETA's code: it sees every packet first, and no sound opens a stream meanwhile. */
+#include "net_tx.h"
+#include "update.h"
+static int host_recv(net_tx *n, uint8_t *buf, size_t cap, net_addr *src);
+static drv_format host_format(void) { drv_format f = drv_get_format(); if (bae_updating()) f.running = false; return f; }
 
 static jmp_buf quit_to;
 static int quit_code;
 _Noreturn static void leave(int code) { quit_code = code; longjmp(quit_to, 1); }
 #define exit(code) leave(code)
 #define signal(sig, handler) ((void)(handler))
+#define net_tx_recv host_recv
+#define drv_get_format host_format
 #define main eta_send_run
 #include "../eta-sender/linux/eta-send/main.c"
 #undef main
+#undef drv_get_format
+#undef net_tx_recv
 #undef signal
 #undef exit
 
@@ -41,6 +52,87 @@ static const char *host_state_dir(void)
     const char *f = cfg.device_id_file ? cfg.device_id_file : "./x", *sl = strrchr(f, '/');
     snprintf(d, sizeof d, "%.*s", sl ? (int)(sl - f) : 1, sl ? f : ".");
     return d;
+}
+
+/* ---- updating the receiver (update.c) ---- */
+
+static bae_rx rx;            /* the first receiver, as of its last CAPS */
+static bool kept, was_off;   /* s.no_switch while an update runs, and what it was */
+static bool caps_new;        /* a CAPS main.c is only now looking at: is it from our receiver? Asked at the next call */
+
+static void see_caps(const uint8_t *b, int len)
+{
+    eta_ctrl_hdr h;
+    eta_tlv_index t;
+    if (eta_ctrl_hdr_read(b, (size_t)len, &h) || h.type != ETA_T_CAPS || eta_tlv_index_build(b, (size_t)len, &t) < 0) return;
+    if (!t.v[ETA_TAG_DEVICE_ID] || t.n[ETA_TAG_DEVICE_ID] != ETA_DEVID_LEN) return;
+    bool other = g[0].paired && g[0].have_peer_id && memcmp(g[0].peer_id, t.v[ETA_TAG_DEVICE_ID], ETA_DEVID_LEN);
+    if (other) return;
+    memset(&rx, 0, sizeof rx);
+    memcpy(rx.id, t.v[ETA_TAG_DEVICE_ID], ETA_DEVID_LEN);
+    if (t.v[ETA_TAG_SYSTEM] && eta_system_parse(t.v[ETA_TAG_SYSTEM], t.n[ETA_TAG_SYSTEM], rx.system, rx.version)) rx.system[0] = rx.version[0] = 0;
+    rx.dac = t.v[ETA_TAG_FORMATS] && t.n[ETA_TAG_FORMATS] >= 5;
+    rx.epoch = h.epoch;
+    caps_new = true;
+}
+
+static void update_tick(uint64_t now)
+{
+    static uint64_t next;
+    static uint8_t b[ETA_MAX_PACKET];
+    member *m = &g[0];
+    bool same = m->paired && m->have_peer_id && !memcmp(m->peer_id, rx.id, ETA_DEVID_LEN);
+    bool again = caps_new && same && !bae_update_caps(&rx);
+    if (caps_new || now >= next) {
+        bae_rx r = same ? rx : (bae_rx){ 0 };
+        r.ready = same && m->st != DISCOVERING && m->st != FAULT;
+        r.group = ng > 1;
+        r.room = m->caps_max_packet < s.net.max_packet ? m->caps_max_packet : s.net.max_packet;
+        r.buffer_us = !s.streaming ? 0 : m->buffer_us ? m->buffer_us : 50000;
+        bae_update_seen(&r);
+        next = now + 100 * MS;
+    }
+    caps_new = again;
+    /* restarted since its last CAPS: main.c doesn't always ask again, and only a CAPS says which version runs now */
+    static uint64_t ask;
+    if (same && m->have_peer_epoch && m->peer_epoch != rx.epoch && now >= ask) { send_hello(&m->peer); ask = now + 1000 * MS; }
+    bae_src_hush(bae_updating());
+    /* another receiver mustn't take its place while it restarts. Status shows that as "off" for the minute */
+    if (!bae_updating()) {
+        if (kept) { s.no_switch = was_off; s.lost_at = 0; s.lost_rounds = 0; kept = false; }
+        return;
+    }
+    if (!kept) { was_off = s.no_switch; s.no_switch = kept = true; }
+    if (bae_update_fading(now)) return;
+    if (s.streaming) { s.drv_playing = false; s.drv_check_at = now + 100 * MS; stop_group(now, true); }
+    size_t n = bae_update_next(now, s.epoch, same ? m->peer_id : (const uint8_t[ETA_DEVID_LEN]){ 0 }, b, sizeof b);
+    if (n) net_tx_send(&s.net, &m->peer, b, n);
+}
+
+static int host_recv(net_tx *n, uint8_t *buf, size_t cap, net_addr *src)
+{
+    uint64_t now = mono(), until = now + 15 * MS;
+    if (caps_new) update_tick(now);
+    for (;;) {
+        int r = net_tx_recv(n, buf, cap, src);
+        if (r < 0) return r;
+        if (r == 0) {
+            now = mono();
+            update_tick(now);
+            /* without a stream main.c sleeps 20 ms at a time: one piece of the file for each would take an hour */
+            if (!bae_updating() || s.streaming || now >= until || stop) return 0;
+            struct pollfd p = { n->fd, POLLIN, 0 };
+            if (poll(&p, 1, 5) < 0 || (p.revents & ~POLLIN)) return 0;
+            continue;
+        }
+        eta_ctrl_hdr h;
+        eta_tlv_index t;
+        if (r < 4 || buf[0] != ETA_MAGIC0 || buf[1] != ETA_MAGIC1) return r;
+        if (buf[3] == ETA_T_CAPS) see_caps(buf, r);
+        if (buf[3] != ETA_T_UPDATE_STATE) return r;
+        if (g[0].paired && net_addr_same(src, &g[0].peer) && !eta_ctrl_hdr_read(buf, (size_t)r, &h) && eta_tlv_index_build(buf, (size_t)r, &t) >= 0)
+            bae_update_answer(g[0].peer_id, &t, mono());
+    }
 }
 
 /* for BAE's output upsampling (source_bae.c): the rate on the wire, and whether the
@@ -84,6 +176,8 @@ int eta_send_main(int argc, char **argv)
     cfg.seed = 1; cfg.cycle_us = ETA_CYCLE_US;
     stop = 0;
     optind = 1; optreset = 1;
-    if (setjmp(quit_to)) { if (s.net.fd > 0) close(s.net.fd); return quit_code; }
+    memset(&rx, 0, sizeof rx); caps_new = kept = false;
+    bae_update_seen(&rx);
+    if (setjmp(quit_to)) { bae_update_seen(&(bae_rx){ 0 }); if (s.net.fd > 0) close(s.net.fd); return quit_code; }
     return eta_send_run(argc, argv);
 }
