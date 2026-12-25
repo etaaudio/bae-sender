@@ -168,6 +168,25 @@ int main(void)
     assert(st.s.gain_db == -3);
     bae_io_destroy(io); io = NULL;
     xpc_connection_cancel(c); xpc_connection_cancel(l);
+    /* the driver's door: only Core Audio (or root) gets the sound's memory, not this test's user */
+    shm_size = 16384;
+    shm = mmap(NULL, shm_size, PROT_READ | PROT_WRITE, MAP_ANON | MAP_SHARED, -1, 0);
+    l = xpc_connection_create(NULL, NULL);
+    xpc_connection_set_event_handler(l, ^(xpc_object_t p) {
+        if (xpc_get_type(p) != XPC_TYPE_CONNECTION) return;
+        xpc_connection_set_event_handler((xpc_connection_t)p, ^(xpc_object_t m) { if (xpc_get_type(m) == XPC_TYPE_DICTIONARY) on_driver((xpc_connection_t)p, m); });
+        xpc_connection_resume((xpc_connection_t)p);
+    });
+    xpc_connection_resume(l);
+    c = xpc_connection_create_from_endpoint(xpc_endpoint_create(l));
+    xpc_connection_set_event_handler(c, ^(xpc_object_t m) { (void)m; });
+    xpc_connection_resume(c);
+    xpc_object_t at = xpc_dictionary_create(NULL, NULL, 0);
+    xpc_dictionary_set_string(at, "type", "attach");
+    xpc_object_t ans = xpc_connection_send_message_with_reply_sync(c, at);
+    assert(xpc_get_type(ans) == XPC_TYPE_DICTIONARY && !xpc_dictionary_get_value(ans, "shmem") && xpc_dictionary_get_string(ans, "error") && !attaches);
+    assert(is_coreaudio(0) && is_coreaudio(202) && !is_coreaudio(501) && !is_coreaudio((uid_t)-2));
+    xpc_connection_cancel(c); xpc_connection_cancel(l);
     /* a file from a newer version (longer): not read at the wrong places, defaults instead */
     f = fopen(STATE_FILE, "ab"); fwrite("12345678", 8, 1, f); fclose(f);
     memset(&st, 0, sizeof st);
