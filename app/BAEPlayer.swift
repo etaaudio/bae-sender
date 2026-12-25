@@ -3,6 +3,7 @@
 // Design: docs/designs/eta-bae.md, "Visual design" and item 13. Colours and layout follow
 // bae/popup.html: paper, ink, soft, groove, calm (blue), asked (amber), the signal-path wire.
 import AppKit
+import Combine
 import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
@@ -49,7 +50,7 @@ let feedCodes: [String: UInt8] = ["light": 1, "medium": 2, "strong": 3, "custom"
 final class Model: ObservableObject {
     let engine = AudioEngine()
 
-    @Published var toneOn = true { didSet { engine.setTone(toneOn) } }
+    var toneOn: Bool { get { engine.toneOn } set { objectWillChange.send(); engine.setTone(newValue) } }
     @Published var bmOn = true
     @Published var bmHz = 40.0
     @Published var bmDb = 6.0
@@ -87,6 +88,7 @@ final class Model: ObservableObject {
     @Published var news = UserDefaults.standard.string(forKey: "news") { didSet { UserDefaults.standard.set(news, forKey: "news") } }
     @Published var openAtLogin = SMAppService.mainApp.status == .enabled
 
+    private var toneMoved: AnyCancellable?
     private var pending: DispatchWorkItem?
     private let presetsURL: URL = {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("BAE Player")
@@ -95,6 +97,7 @@ final class Model: ObservableObject {
     }()
 
     init() {
+        toneMoved = engine.$toneOn.removeDuplicates().sink { [weak self] _ in self?.objectWillChange.send() }
         let first = UserDefaults.standard.string(forKey: "current") == nil
         let saved = UserDefaults.standard.string(forKey: "current") ?? "https://bestaudioenhancer.com/p#v=1&n=Default&xf=light&bm=40&bdb=6"
         loadSaved(saved)
