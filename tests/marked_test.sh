@@ -11,7 +11,7 @@ parts() { for f in "Application Support/BAE/baed" "Application Support/BAE/build
 inst() { DESTDIR=$to sh "$app/Contents/Resources/Install/install.sh" "$app/Contents/Resources/Install"; }
 die() { echo "FAIL: $1"; exit 1; }
 cp -R "build/BAE Player.app" "$app"; mark "$app"
-mkdir -p "$to/Library/Application Support/BAE"; echo keep > "$to/Library/Application Support/BAE/state"
+mkdir -p "$to/Library/Application Support/BAE"; S="$to/Library/Application Support/BAE"; echo keep > "$S/state"; echo id > "$S/device_id"; echo old > "$S/ir"; touch -t 202601010000 "$S/state" "$S/device_id" "$S/ir"
 for how in "new" "over marked parts"; do
     inst || die "$how: install.sh"
     parts test -e || die "$how: a part is missing"
@@ -21,7 +21,14 @@ for how in "new" "over marked parts"; do
     parts mark
 done
 xattr "$app" | grep -q quarantine || die "BAE Player lost its own mark"
-[ "$(cat "$to/Library/Application Support/BAE/state")" = keep ] || die "settings changed"
+# What baed saves: carried into data/ once, and left where 1.1.0 and before look for it.
+is() { [ "$(cat "$S/$1" 2>/dev/null)" = "$2" ] || die "$3: $1"; }
+for d in "" data/; do is "${d}state" keep "settings changed"; is "${d}device_id" id "pairing changed"; done
+echo mine > "$S/data/state"; rm "$S/data/ir"; inst >/dev/null || die "update"
+is data/state mine "an update put old settings back"; [ ! -e "$S/data/ir" ] || die "an update put a removed response back"
+echo older > "$S/state"; touch -t 203001010000 "$S/state"; inst >/dev/null || die "back and forth"
+is data/state older "settings saved by an older version were lost"
+echo "ok: settings and pairing kept"
 echo x >> "$app/Contents/Resources/Install/com.etaaudio.baed.plist"
 before=$(find "$to" -type f -exec stat -f '%i %m %N' {} +)
 if inst 2>/dev/null; then die "a changed app was installed"; fi

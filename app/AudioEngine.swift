@@ -162,13 +162,13 @@ final class AudioEngine: ObservableObject {
         xpc_connection_resume(c)
         return c
     }
-    private var settings = bae_settings()
-    private var toneOn = true
+    private var settings: bae_settings?   // none until Model has read the saved ones: nothing goes to baed before
+    /// Tone, as baed keeps it: BAE Player shows it and never switches it by itself.
+    @Published private(set) var toneOn = true
     private var timers: [Timer] = []
     private var pushed = false   // settings, Tone and interface given to baed since it last (re)started
 
     init() {
-        bae_settings_default(&settings)
         var a = addr(kAudioHardwarePropertyDefaultOutputDevice)
         AudioObjectAddPropertyListenerBlock(system, &a, DispatchQueue.main) { [weak self] _, _ in
             MainActor.assumeIsolated { self?.refreshChosen() }
@@ -277,7 +277,8 @@ final class AudioEngine: ObservableObject {
             forPanel()
             return
         }
-        if !pushed { pushed = true; apply(settings); setTone(toneOn); sendIface(); sendOutTarget(); sendKind("filter", filter); sendKind("modulator", modulator); sendKind("proc", processing) }
+        if let t = j["tone"] as? Bool, t != toneOn { toneOn = t }
+        if !pushed, let settings { pushed = true; apply(settings); sendIface(); sendOutTarget(); sendKind("filter", filter); sendKind("modulator", modulator); sendKind("proc", processing) }
         irName = j["ir"] as? String ?? ""
         irInfo = j["ir_info"] as? String ?? ""
         activeIface = j["active_iface"] as? String ?? ""
