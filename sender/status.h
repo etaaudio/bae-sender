@@ -12,6 +12,7 @@ void status_publish(const char *status, const char *peers, const char *interface
 bool status_take_unpair(void);
 uint32_t status_take_cycle(void);
 uint32_t status_take_rx_buffer(void);
+int status_take_rx_block(void);   /* the receiver's USB cycle, us, 0 automatic, -1 not asked */
 int status_take_mode(void);   /* 0 normal, 1 priority, 2 standby, -1 not asked: bae_sender_mode() */
 int status_take_autoswitch(void);   /* 0 off, 1 on, -1 not asked: bae_sender_autoswitch() */
 int status_take_dsd(void);   /* 0 auto, 1 native, 2 DoP, -1 not asked: bae_sender_set_dsd(); source_bae.c follows it */
