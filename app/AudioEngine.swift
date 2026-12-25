@@ -79,6 +79,12 @@ func interfaceLabels() -> [String: String] {
     return d
 }
 
+/// Those that are Wi-Fi, by BSD name.
+func wifiInterfaces() -> Set<String> {
+    Set((SCNetworkInterfaceCopyAll() as? [SCNetworkInterface] ?? []).filter { SCNetworkInterfaceGetInterfaceType($0) == kSCNetworkInterfaceTypeIEEE80211 }
+        .compactMap { SCNetworkInterfaceGetBSDName($0) as String? })
+}
+
 /// The interface ETA's own sender uses (`eta status`), if ETA's command-line tool is installed.
 func etaInterface() -> String? {
     for path in ["/usr/local/bin/eta", "/opt/homebrew/bin/eta"] where FileManager.default.isExecutableFile(atPath: path) {
@@ -112,7 +118,7 @@ final class AudioEngine: ObservableObject {
     /// The sender's `peers`: the paired receiver(s) ("group") and receivers heard ("seen").
     @Published private(set) var peers: [String: Any] = [:]
     /// The two as ETA Player's panel (EtaPanel, built from eta/) reads them, and the interfaces to choose from.
-    @Published private(set) var status: [String: Any] = [:]
+    @Published var status: [String: Any] = [:]
     @Published private(set) var interfaces: [String: Any] = [:]
     /// Why the last command from the panel failed, for an alert.
     @Published var message: String?
@@ -254,12 +260,15 @@ final class AudioEngine: ObservableObject {
 
     /// `sender` and `peers` for the panel, and the interfaces in etad's shape.
     private func forPanel() {
-        if case .paused(.noService) = state { status = ["ok": false, "error": "BAE's background service isn't running"] } else { status = sender }
+        if case .paused(.noService) = state { status = ["ok": false, "error": "BAE's background service isn't running"] } else {
+            status = sender
+            if outDSD > 0 { status["player"] = ["dsd_rate": outDSD * 44_100] }   // the card says DSD256, not the rate of its packets
+        }
         // the sender gives the paired receiver by address; the panel and `group` go by DEVICE_ID, which "group" has
         if var pd = peers["paired"] as? [String: Any], let id = (peers["group"] as? [[String: Any]])?.first?["id"] { pd["id"] = id; peers["paired"] = pd }
-        let up = linkLocalInterfaces(), labels = interfaceLabels()
+        let up = linkLocalInterfaces(), labels = interfaceLabels(), wifi = wifiInterfaces()
         interfaces = ["mode": iface, "interfaces": Array(Set(up + [iface]).subtracting(["auto"])).sorted().map {
-            ["name": $0, "label": labels[$0] ?? $0, "link": up.contains($0)] as [String: Any]
+            ["name": $0, "label": labels[$0] ?? $0, "link": up.contains($0), "kind": wifi.contains($0) ? "wifi" : "ethernet"] as [String: Any]
         }]
     }
 

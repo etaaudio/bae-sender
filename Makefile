@@ -44,18 +44,20 @@ app: ffi build/bae-player driver daemon
 
 # baed: the effects (app/io.c, Rust DSP) and ETA's sender (MIT), built unchanged from the eta-sender submodule; sender/eta_send.c
 # wraps its main.c, with the BAE driver's shared memory as its source (sender/source_bae.c).
-ETA_INC := -Ieta-sender/eta-protocol/common -Ieta-sender/linux/eta-send -Ieta-sender/windows   # after -Isender: BAE has its own status.h and player.h
-ETA_SRC := $(addprefix eta-sender/eta-protocol/common/,eta_clock.c eta_conf.c eta_format.c eta_proto.c eta_testsignal.c eta_timeline.c) eta-sender/linux/eta-send/net_tx_udp.c
+ETA_INC := -Ieta-sender/mac/Shared -Ieta-sender/eta-protocol/third_party/monocypher -Ieta-sender/eta-protocol/third_party/sha-2 -Ieta-sender/eta-protocol/common -Ieta-sender/linux/eta-send -Ieta-sender/windows   # after -Isender: BAE has its own status.h and player.h
+UPD_SRC := eta-sender/eta-protocol/common/eta_update.c $(addprefix eta-sender/eta-protocol/third_party/,monocypher/monocypher.c monocypher/monocypher-ed25519.c sha-2/sha-256.c)   # updating the receiver
+ETA_SRC := $(addprefix eta-sender/eta-protocol/common/,eta_clock.c eta_conf.c eta_format.c eta_proto.c eta_testsignal.c eta_timeline.c) eta-sender/linux/eta-send/net_tx_udp.c $(UPD_SRC)
 ifeq ($(wildcard eta-sender/eta-protocol/common/eta_proto.c),)
 $(error ETA is missing: git submodule update --init --recursive)
 endif
-DAEMON_SRC := daemon/baed.c app/io.c shared/ring.c sender/eta_send.c sender/sender.c sender/source_bae.c sender/resample.c sender/dsd.c $(ETA_SRC)
+DAEMON_SRC := daemon/baed.c app/io.c shared/ring.c sender/eta_send.c sender/sender.c sender/update.c sender/source_bae.c sender/resample.c sender/dsd.c $(ETA_SRC)
 DAEMON_OBJ := $(patsubst %.c,build/obj/%.o,$(notdir $(DAEMON_SRC)))
-vpath %.c daemon app shared sender eta-sender/eta-protocol/common eta-sender/linux/eta-send
+vpath %.c daemon app shared sender eta-sender/eta-protocol/common eta-sender/linux/eta-send eta-sender/eta-protocol/third_party/monocypher eta-sender/eta-protocol/third_party/sha-2
 
 daemon: build/baed
 
 build/obj/eta_send.o: eta-sender/linux/eta-send/main.c
+build/obj/update.o: eta-sender/mac/Daemon/update.c eta-sender/mac/Daemon/etad.h
 build/obj/baed.o: Makefile VERSION
 build/obj/baed.o: CFLAGS += -DBAE_VERSION='"$(VERSION)"'
 build/obj/%.o: %.c sender/*.h eta-sender/eta-protocol/common/*.h eta-sender/linux/eta-send/net_tx.h eta-sender/windows/source_drv.h app/*.h shared/*.h
@@ -67,9 +69,9 @@ build/baed: $(DAEMON_OBJ) $(RLIB)
 	codesign --force -s - $@
 
 # BAE Player is only the window: io.c for the harmonics readout and preset names, no audio.
-build/bae-player: eta-sender/mac/App/EtaPanel.swift app/AudioEngine.swift app/BAEPlayer.swift app/Install.swift app/bridging.h build/obj/io.o $(RLIB)
+build/bae-player: eta-sender/mac/App/EtaPanel.swift app/AudioEngine.swift app/BAEPlayer.swift app/Install.swift app/CheckUpdate.swift app/UpdateReceiver.swift app/bridging.h build/obj/io.o $(RLIB)
 	swiftc -O -Xlinker -S -swift-version 5 -target arm64-apple-macos$(MACOS) -parse-as-library -Xcc -Ibae-ffi/include -import-objc-header app/bridging.h \
-		app/BAEPlayer.swift app/AudioEngine.swift app/Install.swift eta-sender/mac/App/EtaPanel.swift build/obj/io.o $(RLIB) \
+		app/BAEPlayer.swift app/AudioEngine.swift app/Install.swift app/CheckUpdate.swift app/UpdateReceiver.swift eta-sender/mac/App/EtaPanel.swift build/obj/io.o $(RLIB) \
 		-framework CoreAudio -framework AudioToolbox -framework ServiceManagement -o $@
 
 $(RLIB): bae-ffi/src/lib.rs bae-ffi/src/dsp.rs bae-ffi/Cargo.toml
@@ -124,6 +126,11 @@ check: $(RLIB)
 	$(CC) -std=c11 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender $(ETA_INC) -Iapp \
 		tests/test_sender.c $(filter-out build/obj/baed.o,$(DAEMON_OBJ)) $(RLIB) -framework CoreAudio -framework SystemConfiguration -framework CoreFoundation -o build/test_sender
 	build/test_sender
+	$(CC) -std=c11 -g -Wall -Wextra -fsanitize=address,undefined -fno-sanitize-recover=all -DNET_UDP_ONLY -Ibae-ffi/include -Ishared -Isender $(ETA_INC) -Iapp \
+		tests/test_update.c $(filter-out build/obj/baed.o build/obj/net_tx_udp.o,$(DAEMON_OBJ)) $(RLIB) -framework CoreAudio -framework SystemConfiguration -framework CoreFoundation -o build/test_update
+	printf '%s\n' 0 1 2 3 4 5 6 | xargs -P 7 -n 1 build/test_update
+	swiftc -swift-version 5 -parse-as-library -target arm64-apple-macos$(MACOS) app/CheckUpdate.swift app/UpdateReceiver.swift tests/check_update_test.swift -o build/check_update_test
+	build/check_update_test
 
 lint:
 	cargo clippy $(MANIFEST) --all-targets -- -D warnings

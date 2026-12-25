@@ -6,6 +6,7 @@
  * give eta-tui comes here instead, for BAE Player's window. */
 #include "sender.h"
 #include "status.h"
+#include "update.h"
 #include <SystemConfiguration/SystemConfiguration.h>
 #include <pthread.h>
 #include <stdatomic.h>
@@ -119,6 +120,11 @@ size_t bae_sender_status(char *out, size_t cap)
 {
     pthread_mutex_lock(&mu);
     size_t n = (size_t)snprintf(out, cap, "%s", status_json);
+    if (n && n < cap && out[n - 1] == '}') {   /* and what ETA's code doesn't know: the update of the receiver */
+        char u[512];
+        bae_update_json(u, sizeof u);
+        n = n - 1 + (size_t)snprintf(out + n - 1, cap - n + 1, ",%s}", u);
+    }
     pthread_mutex_unlock(&mu);
     return n;
 }

@@ -819,6 +819,8 @@ struct PlayerView: View {
     @State private var warnedLevel = false
     @State private var askLevel = false
     @State private var askUnpair = false
+    @State private var updating = false     // the receiver's update window (UpdateReceiver.swift)
+    @State private var updateFile: URL?
 
     /// The sound on the left (BAE's own), the receiver and connection on the right: ETA Player's own panel.
     var body: some View {
@@ -826,8 +828,13 @@ struct PlayerView: View {
             sound.frame(minWidth: 520, idealWidth: 560, maxWidth: 640)
             Divider()
             VStack(spacing: 0) {
-                EtaPanel(p: engine).scrollContentBackground(.hidden)
+                EtaPanel(p: engine, underReceiver: AnyView(CheckUpdate(p: engine))).scrollContentBackground(.hidden)
                 Divider()
+                HStack {
+                    Text("Update the receiver from a file").foregroundStyle(Color.soft)
+                    Spacer()
+                    Button("Choose…") { updateFile = nil; updating = true }
+                }.padding(.horizontal, 20).padding(.top, 10)
                 HStack {
                     Text("Let another sender use this receiver").foregroundStyle(Color.soft)
                     Spacer()
@@ -840,6 +847,13 @@ struct PlayerView: View {
             } message: { Text("BAE looks for a receiver again straight away. To keep it off this one, set Sender to Standby first.") }
         }
         .frame(minHeight: 640, idealHeight: 860)
+        .sheet(isPresented: $updating) { UpdateReceiver(p: engine, file: $updateFile) }
+        .onDrop(of: [.fileURL], isTargeted: nil) { providers in   // an update file for the receiver
+            _ = providers.first?.loadObject(ofClass: URL.self) { u, _ in
+                if let u, u.pathExtension.lowercased() == "update" { Task { @MainActor in updateFile = u; updating = true } }
+            }
+            return true
+        }
         .background(Color.paper)
         .foregroundStyle(Color.ink)
         .font(.system(size: 13))
@@ -1479,6 +1493,7 @@ struct BAEPlayerApp: App {
         return m
     }()
     @StateObject private var parts = SystemParts()
+    @StateObject private var update = PlayerUpdate()   // CheckUpdate.swift
 
     var body: some Scene {
         Window("BAE Player", id: "main") {
@@ -1487,6 +1502,7 @@ struct BAEPlayerApp: App {
         .windowResizability(.contentSize)
         .commands {
             CommandGroup(after: .appInfo) {
+                Button("Check for Updates…") { update.check() }.disabled(update.busy || parts.busy)
                 Button("Uninstall BAE…") { parts.uninstall() }.disabled(parts.busy)
             }
         }
