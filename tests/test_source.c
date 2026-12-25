@@ -48,6 +48,9 @@ int main(void)
     bae_io_set_settings(io, &s);
     bae_build *b = bae_build_new(48000, &s, NULL);
     assert(b && !bae_io_publish(io, b));
+    static float still[2 * 4800];   /* 100 ms: past the fade-in every start has */
+    AudioBufferList quiet = { 1, { { 2, sizeof still, still } } };
+    bae_io_proc(0, NULL, &quiet, NULL, &quiet, NULL, io);
     bae_src_init(shm, io);
     static const uint32_t pcm[] = { 44100, 48000, 88200, 96000, 176400, 192000 };   /* a DAC like the Eitr 2 */
     for (int i = 0; i < 6; i++) caps[ncaps++] = (eta_cap_entry){ ETA_FMT_S32_LE, pcm[i] };
