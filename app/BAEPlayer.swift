@@ -1,7 +1,8 @@
 // BAE Player: the BAE extension's popup, as a Mac window, driving eta-bae's engine.
 // SPDX-License-Identifier: MPL-2.0
 // Design: docs/designs/eta-bae.md, "Visual design" and item 13. Colours and layout follow
-// bae/popup.html: paper, ink, soft, groove, calm (blue), asked (amber), the signal-path wire.
+// bae/popup.html: ink, soft, groove, calm (blue), asked (amber), the signal-path wire. The window is ETA Player's: one
+// colour behind everything (paper, BAE's amber), the receiver and the Tone bar floating over it as glass.
 import AppKit
 import Combine
 import ServiceManagement
@@ -17,12 +18,10 @@ extension Color {
             return NSColor(srgbRed: CGFloat(v >> 16 & 255) / 255, green: CGFloat(v >> 8 & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1)
         })
     }
-    static let paper = bae(0xf4f5f7, 0x0d0d0c), ink = bae(0x16181d, 0xf6eddd), soft = bae(0x596070, 0x9d9686)
-    static let groove = bae(0xd7dbe2, 0x2f2d29), calm = bae(0x2f6fd0, 0x6aa8ff), asked = bae(0xb96f0c, 0xf2ab3f)
-    static let glow = bae(0xe8a33d, 0xe8a33d), tileBlue = bae(0x3478f6, 0x3478f6), alarm = bae(0xc2372d, 0xff766a)
+    static let paper = bae(0xf8dfc2, 0x3d2211), card = bae(0xfdf2e5, 0x4e301c), ink = bae(0x16181d, 0xf6eddd), soft = bae(0x55514a, 0xc0b49e)
+    static let groove = bae(0xe4cbb0, 0x6d4a31), calm = bae(0x1f5cbc, 0x7db3ff), asked = bae(0x8f5200, 0xf2ab3f)
+    static let glow = bae(0xe8a33d, 0xe8a33d), tileBlue = bae(0x3478f6, 0x3478f6), alarm = bae(0xb32b22, 0xff8a7f)
 }
-
-let monoLabel = Font.system(size: 10.5, design: .monospaced)
 
 // MARK: - Settings model
 
@@ -268,16 +267,32 @@ final class Model: ObservableObject {
 
 // MARK: - Small pieces in BAE's style
 
-struct BAESwitch: View {
-    @Binding var on: Bool
-    var knob: Color = .paper
+/// ▸ and ▾, turning.
+struct Fold: View {
+    let open: Bool
     var body: some View {
-        Capsule().fill(on ? Color.white : Color.groove).frame(width: 44, height: 26)
-            .overlay(Circle().fill(on ? knob : Color.paper).frame(width: 18, height: 18).offset(x: on ? 9 : -9))
-            .animation(.spring(response: 0.25, dampingFraction: 0.7), value: on)
-            .onTapGesture { on.toggle() }
-            .accessibilityAddTraits(.isButton)
+        Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold)).foregroundStyle(Color.soft).rotationEffect(.degrees(open ? 90 : 0)).accessibilityHidden(true)
     }
+}
+
+/// A card's shape: a light sheet with light on its edge, as glass has; lit in its effect's colour.
+struct Sheet: ViewModifier {
+    var lit: Color?
+    func body(content: Content) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        content.background(Color.card, in: shape)
+            .overlay {
+                Group {
+                    if let lit { shape.strokeBorder(lit, lineWidth: 1.5) }
+                    else { shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.35), .white.opacity(0.06)], startPoint: .top, endPoint: .bottom)) }
+                }.allowsHitTesting(false)
+            }
+    }
+}
+
+/// The Mac's glass buttons, where it has them.
+struct GlassButtons: ViewModifier {
+    func body(content: Content) -> some View { if #available(macOS 26, *) { content.buttonStyle(.glass) } else { content } }
 }
 
 struct Knob: View {
@@ -315,17 +330,15 @@ struct Pills: View {
     let items: [(String, String)]
     @Binding var selection: String
     let onChange: () -> Void
-    var round = false
     var body: some View {
         FlowRow(spacing: 5) {
             ForEach(items, id: \.0) { key, title in
                 let on = selection == key
-                Text(title).font(.system(size: 12)).foregroundStyle(on ? Color.calm : Color.ink)
-                    .padding(.horizontal, 9).padding(.vertical, 4)
-                    .background(RoundedRectangle(cornerRadius: round ? 999 : 6).stroke(on ? Color.calm : Color.groove, lineWidth: 1))
-                    .overlay(RoundedRectangle(cornerRadius: round ? 999 : 6).stroke(Color.calm.opacity(on ? 0.4 : 0), lineWidth: 3))
-                    .contentShape(Rectangle())
-                    .onTapGesture { selection = key; onChange() }
+                Button { selection = key; onChange() } label: {
+                    Text(title).font(.system(size: 12, weight: on ? .semibold : .regular)).foregroundStyle(on ? Color.calm : Color.ink)
+                        .padding(.horizontal, 12).padding(.vertical, 5).contentShape(Capsule())
+                        .background { if on { Capsule().fill(.clear).modifier(Glass(shape: Capsule())) } else { Capsule().fill(Color.groove.opacity(0.6)) } }
+                }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
             }
         }.padding(.top, 10)
     }
@@ -374,16 +387,14 @@ struct PathCard<Content: View>: View {
         ZStack(alignment: .topLeading) {
             content().padding(.leading, 40).padding(.trailing, 12).padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
-            Circle().fill(lit ?? Color.paper).frame(width: 16, height: 16)
+            Circle().fill(lit ?? Color.card).frame(width: 16, height: 16)
                 .overlay(Circle().stroke(lit ?? Color.groove, lineWidth: 2))
                 .shadow(color: (lit ?? .clear).opacity(0.4), radius: 1.5)
                 .padding(12)
                 .contentShape(Circle())
                 .onTapGesture { tapBubble?() }
         }
-        .background(RoundedRectangle(cornerRadius: 16).fill(Color.paper))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke(lit ?? Color.groove, lineWidth: lit == nil ? 1 : 1.5))
-        .overlay(RoundedRectangle(cornerRadius: 16).stroke((lit ?? .clear).opacity(0.4), lineWidth: 4).padding(-1.5))
+        .modifier(Sheet(lit: lit))
         .padding(.leading, offWire ? 22 : 0)
         .padding(.top, 8)
         .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: offWire)   // BAE's --tone-glide
@@ -448,7 +459,6 @@ struct NotchGraph: View {
             .onScrollWheel { d in q = Self.wheelQ(q, d); onChange() }
         }
         .frame(height: 150)
-        .background(RoundedRectangle(cornerRadius: 8).fill(Color.paper))
         .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.groove))
     }
 }
@@ -541,9 +551,9 @@ struct ShelfGraph: View {
                 line(CGPoint(x: Self.lx + 18, y: y), CGPoint(x: x, y: y), accent, dash: [2, 3], opacity: 0.6)
                 let r = drag == "dot" ? 7.0 : 5.5
                 ctx.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r)), with: .color(accent))
-                ctx.stroke(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r)), with: .color(.paper), lineWidth: 2)
+                ctx.stroke(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r)), with: .color(.card), lineWidth: 2)
                 func lens(_ c: CGPoint, _ v: String, _ unit: String, _ active: Bool) {
-                    ctx.fill(Path(ellipseIn: CGRect(x: c.x - 17, y: c.y - 17, width: 34, height: 34)), with: .color(.paper))
+                    ctx.fill(Path(ellipseIn: CGRect(x: c.x - 17, y: c.y - 17, width: 34, height: 34)), with: .color(.card))
                     ctx.stroke(Path(ellipseIn: CGRect(x: c.x - 17, y: c.y - 17, width: 34, height: 34)), with: .color(accent), lineWidth: active ? 2.5 : 1.5)
                     ctx.stroke(Path(ellipseIn: CGRect(x: c.x - 14, y: c.y - 14, width: 28, height: 28)), with: .color(.groove), lineWidth: 1)
                     ctx.draw(Text(v).font(.system(size: 14, weight: .semibold)).foregroundColor(accent), at: CGPoint(x: c.x, y: c.y - 2))
@@ -618,7 +628,7 @@ struct ResistorDrawing: View {
                 for y in [y1, y2] {
                     line(xl, y, xr, y, .ink, 1.5, opacity: 0.6)
                     let box = Path(roundedRect: CGRect(x: xl, y: y - 5, width: 22, height: 10), cornerRadius: 2)
-                    ctx.fill(box, with: .color(.paper)); ctx.stroke(box, with: .color(.soft))
+                    ctx.fill(box, with: .color(.card)); ctx.stroke(box, with: .color(.soft))
                 }
                 text(ohms[Int(o)] ?? "", xl + 11, y1 - 11, size: 8, anchor: .center)
                 var zig = Path(); zig.move(to: CGPoint(x: rx, y: y1)); zig.addLine(to: CGPoint(x: rx, y: y1 + 6))
@@ -699,7 +709,7 @@ struct CrossoverGraph: View {
                 }
                 for hz in m.xo {
                     let o = Path(ellipseIn: CGRect(x: x(hz) - 6, y: y(-3) - 6, width: 12, height: 12))
-                    ctx.fill(o, with: .color(.paper)); ctx.stroke(o, with: .color(.calm), lineWidth: 2)
+                    ctx.fill(o, with: .color(.card)); ctx.stroke(o, with: .color(.calm), lineWidth: 2)
                 }
             }
             .contentShape(Rectangle())
@@ -822,31 +832,32 @@ struct PlayerView: View {
     @State private var updating = false     // the receiver's update window (UpdateReceiver.swift)
     @State private var updateFile: URL?
 
-    /// The sound on the left (BAE's own), the receiver and connection on the right: ETA Player's own panel.
+    @AppStorage("receiverPanel") private var kept = true     // open the next time too
+    @State private var panel = PlayerView.opens
+    static var opens: Bool { UserDefaults.standard.object(forKey: "receiverPanel") == nil || UserDefaults.standard.bool(forKey: "receiverPanel") }
+    @State private var folded = !PlayerView.opens   // its icons are in the bar
+    @State private var over = false   // the mouse, over the icons in the bar
+    @Environment(\.accessibilityReduceMotion) private var still
+
+    /// The sound (BAE's own), with the receiver and the Tone bar floating over it: ETA Player's window.
     var body: some View {
-        HStack(spacing: 0) {
-            sound.frame(minWidth: 520, idealWidth: 560, maxWidth: 640)
-            Divider()
-            VStack(spacing: 0) {
-                EtaPanel(p: engine, pairedRow: { AnyView(CheckUpdate(p: engine, name: $0, caption: $1, toggle: $2)) }).scrollContentBackground(.hidden)
-                Divider()
-                HStack {
-                    Text("Update the receiver from a file").foregroundStyle(Color.soft)
-                    Spacer()
-                    Button("Choose…") { updateFile = nil; updating = true }
-                }.padding(.horizontal, 20).padding(.top, 10)
-                HStack {
-                    Text("Let another sender use this receiver").foregroundStyle(Color.soft)
-                    Spacer()
-                    Button("Unpair…") { askUnpair = true }.disabled(engine.status["paired"] as? Bool != true)
-                }.padding(.horizontal, 20).padding(.vertical, 10)
-            }
-            .frame(minWidth: 380, idealWidth: 420, maxWidth: 480)
-            .confirmationDialog("Unpair BAE from the receiver?", isPresented: $askUnpair) {
-                Button("Unpair", role: .destructive) { engine.run("unpair") }
-            } message: { Text("BAE looks for a receiver again straight away. To keep it off this one, set Sender to Standby first.") }
+        sound
+        .safeAreaInset(edge: .bottom) { toneBar.padding(.horizontal, 16).padding(.bottom, 16) }
+        .frame(maxWidth: 720).frame(maxWidth: .infinity)
+        .padding(.trailing, panel ? 378 : 0).animation(still ? nil : .easeOut(duration: 0.3), value: panel)   // unlike ETA Player's songs, the controls stay clear of the receiver
+        .overlay(alignment: .topTrailing) { if !folded { receiver } }
+        .overlay(alignment: .topTrailing) {   // what the icons stand for, below the bar
+            if over, !panel { EtaPanel(p: engine, tag: true).padding(.top, 6).padding(.trailing, 8).allowsHitTesting(false).transition(.opacity) }
         }
-        .frame(minHeight: 640, idealHeight: 860)
+        .animation(.easeOut(duration: 0.15), value: over)
+        .frame(minWidth: 900, minHeight: 640)
+        .background { Color.paper.ignoresSafeArea() }
+        .navigationTitle("")
+        .toolbar { bar }
+        .toolbarBackground(.hidden, for: .windowToolbar)
+        .confirmationDialog("Unpair BAE from the receiver?", isPresented: $askUnpair) {
+            Button("Unpair", role: .destructive) { engine.run("unpair") }
+        } message: { Text("BAE looks for a receiver again straight away. To keep it off this one, set Sender to Standby first.") }
         .sheet(isPresented: $updating) { UpdateReceiver(p: engine, file: $updateFile) }
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in   // an update file for the receiver
             _ = providers.first?.loadObject(ofClass: URL.self) { u, _ in
@@ -854,25 +865,57 @@ struct PlayerView: View {
             }
             return true
         }
-        .background(Color.paper)
-        .foregroundStyle(Color.ink)
-        .font(.system(size: 13))
         .alert("BAE", isPresented: Binding(get: { engine.message != nil }, set: { if !$0 { engine.message = nil } })) {
             Button("OK") { engine.message = nil }
         } message: { Text(engine.message ?? "") }
+    }
+
+    /// The receiver: glass at the right, as tall as what it shows, growing out of its icons in the bar.
+    private var receiver: some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        return Grow(open: panel, still: still, done: { folded = !panel }) {
+            EtaPanel(p: engine, pairedRow: { AnyView(CheckUpdate(p: engine, name: $0, caption: $1, toggle: $2)) }, sidebar: true).scrollContentBackground(.hidden)
+                .background(Color.paper.opacity(0.7)).background(.regularMaterial).clipShape(shape)
+                .overlay { shape.strokeBorder(.white.opacity(0.18)).allowsHitTesting(false) }
+                .shadow(color: .black.opacity(0.3), radius: 14, y: 4)
+        }
+        .frame(width: 350 + 40).padding(.top, -44).padding(.bottom, 16)   // 20 on each side for the shadow; up to the window's top
+    }
+
+    private func show(_ on: Bool) { kept = on; panel = on; if on { folded = false } }
+
+    @ToolbarContentBuilder private var bar: some ToolbarContent {
+        ToolbarItem(placement: .principal) { Spacer() }   // the buttons to the right
+        ToolbarItem(placement: .primaryAction) {
+            Menu {
+                Button("Update Receiver from a File…") { updateFile = nil; updating = true }
+                Button("Unpair from Receiver…") { askUnpair = true }.disabled(engine.status["paired"] as? Bool != true)
+            } label: { Label("More", systemImage: "ellipsis") }.menuIndicator(.hidden)
+        }
+        if #available(macOS 26, *) {
+            ToolbarSpacer(.fixed, placement: .primaryAction)
+            ToolbarItem(placement: .primaryAction) { way }.sharedBackgroundVisibility(folded ? .automatic : .hidden)
+        } else { ToolbarItem(placement: .primaryAction) { way } }
+    }
+
+    /// The way to the DAC: its icons are here or in the receiver, never in both.
+    @ViewBuilder private var way: some View {
+        if folded { EtaPanel(p: engine, pill: { show(true) }, over: $over).accessibilityHint("Shows the receiver") }
+        else {
+            Button { show(false) } label: { Image(systemName: "xmark").font(.system(size: 12, weight: .semibold)).frame(width: 28, height: 28).contentShape(Circle()) }
+                .buttonStyle(.plain).modifier(Round()).help("Hide the receiver").accessibilityLabel("Hide Receiver").padding(.trailing, 20).frame(width: 364, alignment: .trailing)
+        }
     }
 
     private var sound: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if parts.state != .ok || parts.error != nil || engine.state == .paused(.noService) { installCard.padding(.bottom, 12) }
-                toneTile
-                    .animation(.easeInOut(duration: 0.25), value: m.toneOn)
-                path.padding(.top, 12)
+                path
                 section("Presets", peek: m.name, open: $showPresets) { presets }
                 section("Sound path", peek: m.order == Array(0..<7) ? "" : "Your own order", open: $showOrder) { soundPath }
                 section("Customize", peek: "", open: $showCustomize) {
-                    HStack { Text("Open at login"); Spacer(); BAESwitch(on: Binding(get: { m.openAtLogin }, set: { m.setOpenAtLogin($0) })) }.padding(.top, 10)
+                    HStack { Text("Open at login"); Spacer(); Toggle("Open at login", isOn: Binding(get: { m.openAtLogin }, set: { m.setOpenAtLogin($0) })).labelsHidden().toggleStyle(.switch) }.padding(.top, 10)
                 }
             }
             .padding(.horizontal, 16).padding(.vertical, 14)
@@ -882,6 +925,9 @@ struct PlayerView: View {
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: m.xfOn)
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: m.conv.on)
             .animation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3), value: toneOpen)
+            .modifier(GlassButtons())
+            .foregroundStyle(Color.ink)
+            .font(.system(size: 13))
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in parts.refresh() }
         .alert("What changed in your sound", isPresented: Binding(get: { m.news != nil }, set: { if !$0 { m.news = nil } })) {
@@ -922,33 +968,29 @@ struct PlayerView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(RoundedRectangle(cornerRadius: 12).fill(Color.glow.opacity(0.12)))
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.glow.opacity(0.5)))
+        .modifier(Sheet(lit: .glow))
     }
 
-    private var tileColor: Color {
-        switch engine.state { case .paused: return .groove; default: return !m.toneOn ? .groove : m.anyEffect ? .glow : .tileBlue }
+    private var toneColor: Color {
+        switch engine.state { case .paused: return .soft; default: return !m.toneOn ? .soft : m.anyEffect ? .glow : .tileBlue }
     }
 
-    private var toneTile: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text("Tone").font(.system(size: 14, weight: .semibold))
-                Spacer()
-                BAESwitch(on: Binding(get: { m.toneOn }, set: { on in
-                    if !on && !warnedLevel && m.bmOn && m.bmDb > 0 { askLevel = true } else { m.toneOn = on }
-                }), knob: tileColor)
-            }
-            if !engine.baeChosen {
-                HStack(spacing: 8) {
-                    Text("Choose BAE as your output to hear it.").font(.system(size: 12))
-                    Button("Use BAE") { engine.chooseBAE() }.buttonStyle(.plain).underline()
-                }
-            }
+    /// Tone, floating over the sound: always at hand, as the player is in ETA Player.
+    private var toneBar: some View {
+        HStack(spacing: 14) {
+            Image(systemName: "waveform").font(.system(size: 22, weight: .semibold)).foregroundStyle(toneColor).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 1) {
+                Text("Tone").fontWeight(.semibold)
+                Text(engine.baeChosen ? (m.toneOn ? m.name : "Off") : "Choose BAE as your output to hear it").font(.callout).foregroundStyle(.secondary)
+            }.lineLimit(1)
+            Spacer(minLength: 0)
+            if !engine.baeChosen { Button("Use BAE") { engine.chooseBAE() }.modifier(GlassButtons()) }
+            Toggle("Tone", isOn: Binding(get: { m.toneOn }, set: { on in
+                if !on && !warnedLevel && m.bmOn && m.bmDb > 0 { askLevel = true } else { m.toneOn = on }
+            })).labelsHidden().toggleStyle(.switch).tint(toneColor)
         }
-        .padding(.horizontal, 14).padding(.vertical, 12)
-        .foregroundStyle(tileColor == .glow ? Color(red: 0.16, green: 0.07, blue: 0) : (tileColor == .groove ? Color.ink : .white))
-        .background(RoundedRectangle(cornerRadius: 12).fill(tileColor))
+        .padding(.leading, 24).padding(.trailing, 22).frame(height: 60).modifier(Floating())
+        .environment(\.controlActiveState, .key)   // readable behind other windows too
     }
 
     private var sourceLit: Color? { engine.state == .playing ? .calm : nil }
@@ -962,9 +1004,9 @@ struct PlayerView: View {
                         Text(stateText).font(.system(size: 12)).foregroundStyle(Color.soft) }
                 }.padding(.top, -8)
                 HStack {
-                    Text("TONE").font(monoLabel).tracking(1.7).foregroundStyle(Color.soft)
+                    Text("Tone").font(.headline)
                     Spacer()
-                    Text(toneOpen ? "▾" : "▸").font(.system(size: 11)).foregroundStyle(Color.soft)
+                    Fold(open: toneOpen)
                 }
                 .padding(.leading, 40).padding(.trailing, 12).padding(.top, 12)
                 .contentShape(Rectangle()).onTapGesture { toneOpen.toggle() }
@@ -981,7 +1023,7 @@ struct PlayerView: View {
                 PathCard(lit: sourceLit) {
                     VStack(alignment: .leading, spacing: 0) {
                         HStack {
-                            Text("OUTPUT").font(monoLabel).tracking(1.7)
+                            Text("Output").font(.headline)
                             Spacer()
                             Text(receiverText).fontWeight(.semibold)
                         }
@@ -1163,7 +1205,7 @@ struct PlayerView: View {
             Text(title).foregroundStyle(on ? Color.ink : Color.soft)
             if on && !sub.isEmpty { Text(sub).font(.system(size: 11.5)).foregroundStyle(Color.soft) }
             Spacer()
-            Text(open.wrappedValue ? "▾" : "▸").font(.system(size: 11)).foregroundStyle(Color.soft)
+            Fold(open: open.wrappedValue)
         }
         .contentShape(Rectangle())
         .onTapGesture { withAnimation(.timingCurve(0.22, 1, 0.36, 1, duration: 0.3)) { open.wrappedValue.toggle() } }
@@ -1307,7 +1349,7 @@ struct PlayerView: View {
                 effectHeader("Crossfeed", m.xfMode, m.xfOn, open: $xfOpen)
                 if xfOpen { VStack(alignment: .leading, spacing: 0) {
                     Pills(items: feeds.map { ($0, $0.prefix(1).uppercased() + $0.dropFirst()) },
-                          selection: Binding(get: { m.xfMode }, set: { m.pickFeed($0) }), onChange: {}, round: true)
+                          selection: Binding(get: { m.xfMode }, set: { m.pickFeed($0) }), onChange: {})
                     if m.xfMode == "resistor" { ResistorDrawing(res: m.fres, src: m.fsrc, on: true) }
                     else { Stage(mode: m.xfMode, db: m.fdb, us: m.fus, hz: m.fhz, on: true) }
                     if m.xfMode != "mono" && m.xfMode != "resistor" {
@@ -1361,7 +1403,7 @@ struct PlayerView: View {
                             Text("Right channel to both").tag(2)
                             Text("Swap left and right").tag(3)
                         }.fixedSize().padding(.top, 10)
-                        HStack { Text("Normalize"); Spacer(); BAESwitch(on: Binding(get: { m.conv.norm }, set: { m.conv.norm = $0; m.changed() })) }.padding(.top, 10)
+                        HStack { Text("Normalize"); Spacer(); Toggle("Normalize", isOn: Binding(get: { m.conv.norm }, set: { m.conv.norm = $0; m.changed() })).labelsHidden().toggleStyle(.switch) }.padding(.top, 10)
                         Text(m.conv.norm ? "A level that suits reverbs, as in BAE for Chrome. A correction file comes out very quiet: turn this off for one."
                              : "As loud as the file makes it, 12 dB louder than the music at most.").font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
                         Text(m.conv.on ? "Convolution is on. It delays the sound by up to 16 ms." : "Convolution is off.").foregroundStyle(m.conv.on ? Color.calm : Color.soft).padding(.top, 8)
@@ -1376,15 +1418,15 @@ struct PlayerView: View {
     private func section<C: View>(_ title: String, peek: String, open: Binding<Bool>, @ViewBuilder content: () -> C) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                Text(title.uppercased()).font(monoLabel).tracking(1.7).foregroundStyle(Color.soft)
+                Text(title).font(.headline)
                 Spacer()
                 if !open.wrappedValue { Text(peek).fontWeight(.semibold) }
-                Text(open.wrappedValue ? "▾" : "▸").font(.system(size: 11)).foregroundStyle(Color.soft)
+                Fold(open: open.wrappedValue)
             }.contentShape(Rectangle()).onTapGesture { open.wrappedValue.toggle() }
             if open.wrappedValue { content() }
         }
         .padding(.horizontal, 12).padding(.vertical, 10)
-        .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.groove, lineWidth: 1))
+        .modifier(Sheet())
         .padding(.top, 12)
     }
 
@@ -1430,7 +1472,7 @@ struct PlayerView: View {
                     Button("Copy link") { NSPasteboard.general.clearContents(); NSPasteboard.general.setString(p.link, forType: .string) }
                     Button("Delete") { m.deletePreset(p) }
                 }
-                .buttonStyle(.bordered).controlSize(.small)
+                .controlSize(.small)
                 .padding(.vertical, 6)
                 .overlay(Rectangle().fill(Color.groove).frame(height: 1), alignment: .top)
             }.padding(.top, 8)
@@ -1499,7 +1541,9 @@ struct BAEPlayerApp: App {
         Window("BAE Player", id: "main") {
             PlayerView(m: m, engine: m.engine, parts: parts)
         }
-        .windowResizability(.contentSize)
+        .defaultSize(width: 960, height: 860)
+        .windowResizability(.contentMinSize)
+        .windowToolbarStyle(.unified(showsTitle: false))
         .commands {
             CommandGroup(after: .appInfo) {
                 Button("Check for Updates…") { update.check() }.disabled(update.busy || parts.busy)
