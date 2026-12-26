@@ -29,6 +29,8 @@ int net_udp_open(net_tx *n, const char *i)
     n->fd = dup(pair[0]); n->mtu = 1500; n->max_packet = 1452;
     return 0;
 }
+void net_udp_close(net_tx *n) { close(n->fd); n->fd = -1; }
+int net_list(net_if *out, int cap) { (void)out; (void)cap; return 0; }
 int net_udp_send(net_tx *n, const net_addr *d, const void *b, size_t len) { (void)d; return send(n->fd, b, len, 0) < 0 ? 0 : (int)len; }
 int net_udp_recv(net_tx *n, uint8_t *b, size_t cap, net_addr *src)
 {

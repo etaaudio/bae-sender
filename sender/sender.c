@@ -64,6 +64,9 @@ int status_take_rx_block(void) { return (int)atomic_exchange(&rx_block_asked, 0)
 int status_take_dsd(void) { return atomic_exchange(&dsd_asked, 0) - 1; }
 int status_take_autoswitch(void) { return atomic_exchange(&autoswitch_asked, 0) - 1; }
 int status_take_mode(void) { return atomic_exchange(&mode_asked, 0) - 1; }
+int status_take_ahead(void) { return -1; }   /* BAE stores no songs, and chooses its network when it starts */
+bool status_take_interface(char *out, size_t cap) { (void)out; (void)cap; return false; }
+void status_interface(const char *mode, const char *name) { (void)mode; (void)name; }
 static bool take(char *box, bool *set, char *out, size_t cap)
 {
     pthread_mutex_lock(&mu);
