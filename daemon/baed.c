@@ -332,7 +332,7 @@ static bool is_hex32(const char *v)
     return true;
 }
 
-/* `cycle <us>`, `rx_buffer <ms>`, `autoswitch on|off` and `dsd auto|native|dop`: asked of the sender, or why not. */
+/* `cycle <us>`, `rx_buffer <ms>`, `rx_usb <ms|auto>`, `autoswitch on|off` and `dsd auto|native|dop`: asked of the sender, or why not. */
 static const char *sender_setting(const char *t, const char *v)
 {
     if (!strcmp(t, "cycle")) {
@@ -344,6 +344,10 @@ static const char *sender_setting(const char *t, const char *v)
         uint32_t us = eta_buffer_parse(v);
         if (!us) return "rx_buffer: 0.25 to 500 ms, whole ms from 10 up";
         bae_sender_set_rx_buffer(us);
+    } else if (!strcmp(t, "rx_usb")) {
+        int us = eta_block_parse(v);
+        if (us < 0) return "rx_usb: auto, 0.125, 0.25, 0.5, 1, 2, 5 or 10 (ms)";
+        bae_sender_set_rx_block((uint32_t)us);
     } else if (!strcmp(t, "autoswitch")) {
         if (strcmp(v, "on") && strcmp(v, "off")) return "autoswitch: on or off";
         bae_sender_autoswitch(!strcmp(v, "on"));
@@ -449,7 +453,7 @@ static void on_update(xpc_object_t msg, xpc_object_t r)
 /* What would get in the way of the receiver's update */
 static bool changes_receiver(const char *t)
 {
-    static const char *const all[] = { "rx_pair", "rx_output", "group", "cycle", "rx_buffer", "autoswitch", "dsd", "sender_mode", "unpair", "update" };
+    static const char *const all[] = { "rx_pair", "rx_output", "group", "cycle", "rx_buffer", "rx_usb", "autoswitch", "dsd", "sender_mode", "unpair", "update" };
     for (size_t i = 0; i < sizeof all / sizeof *all; i++) if (!strcmp(t, all[i])) return true;
     return false;
 }
@@ -529,7 +533,7 @@ static void on_app(xpc_connection_t p, xpc_object_t msg)
         else if (!strcmp(t, "rx_output")) { if (clean_list(v, ' ', 1, 4)) bae_sender_rx_output(v); else refuse(r, "rx_output: 1 to 4 ids, space-separated"); }
         else if (clean_list(v, ',', 0, 8)) bae_sender_group(v);
         else refuse(r, "group: up to 8 receivers, comma-separated");
-    } else if (!strcmp(t, "cycle") || !strcmp(t, "rx_buffer") || !strcmp(t, "autoswitch") || !strcmp(t, "dsd")) {   /* ETA's settings, as its socket takes them */
+    } else if (!strcmp(t, "cycle") || !strcmp(t, "rx_buffer") || !strcmp(t, "rx_usb") || !strcmp(t, "autoswitch") || !strcmp(t, "dsd")) {   /* ETA's settings, as its socket takes them */
         const char *v = xpc_dictionary_get_string(msg, "value"), *err = !is_admin(p) ? "needs an administrator" : sender_setting(t, v ? v : "");
         if (err) refuse(r, err);
     } else if (!strcmp(t, "sender_mode")) {   /* normal, priority or standby; kept */
