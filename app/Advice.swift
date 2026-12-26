@@ -1,5 +1,5 @@
 // What to change when the sound keeps dropping out: worked out from the counters the receiver and baed's sender report
-// every second. BAE Player shows it with a button; nothing changes until that's pressed. SPDX-License-Identifier: MPL-2.0
+// every second. AudioEngine does it by itself and says so, or shows it with a button. SPDX-License-Identifier: MPL-2.0
 // PlayMode is ETA's (eta-sender/mac/App/EtaPanel.swift). tests/advice_test.swift
 import Foundation
 
@@ -7,7 +7,9 @@ struct Advice: Equatable {
     enum Fix: Equatable { case mode(PlayMode), processing(Int), output(Int) }   // output: as AudioEngine.outTarget
     var fix: Fix
     var title: String, text: String, button: String
+    var done = ""        // the title once it's done
     var trouble = true   // false: it plays well, and could play sooner
+    var asks = false     // only with the button: it could get louder, or nothing is wrong
 }
 
 struct Advisor {
@@ -83,7 +85,8 @@ struct Advisor {
         let processing: Advice? = n.processing <= 1 ? nil : Advice(
             fix: .processing(n.processing / 2), title: "This Mac is falling behind",
             text: "\(often) The sound left the Mac too late. A lower processing rate gives it less to do.",
-            button: n.processing / 2 == 1 ? "Process at the Output Rate" : "Process at \(n.processing / 2)×")
+            button: n.processing / 2 == 1 ? "Process at the Output Rate" : "Process at \(n.processing / 2)×",
+            done: "BAE lowered the processing rate")
         let modes = [PlayMode.everyday, .smooth].filter { m in   // only towards a bigger buffer, or fewer sends for the same one
             let b = m.buffer(min: n.min, wifi: n.wifi)
             return b > n.buffer || (b == n.buffer && m.cycle(wifi: n.wifi) > n.cycle)
@@ -91,7 +94,7 @@ struct Advisor {
             Advice(fix: .mode(m), title: "The sound keeps dropping out",
                    text: "\(often) \(m.name) keeps \(m.buffer(min: n.min, wifi: n.wifi) / 1000) ms of sound in the receiver instead of \(Self.ms(n.buffer)), to play on through short breaks in the network."
                        + (m == .smooth ? " The sound starts half a second later, so it doesn't suit video." : ""),
-                   button: "Use \(m.name)")
+                   button: "Use \(m.name)", done: "BAE switched to \(m.name)")
         }
         let mac = 3 * bad.filter(\.mac).count >= 2 * bad.count
         let all = (mac ? [processing].compactMap { $0 } : []) + modes + [lower(n, often)].compactMap { $0 }
@@ -107,7 +110,8 @@ struct Advisor {
         return Advice(fix: .output(to), title: "The sound keeps dropping out",
                       text: "\(often) A lower output rate sends less over the network."
                           + (n.dsd > 0 && to == 0 ? " PCM can play louder than DSD: turn your amp down first." : ""),
-                      button: to == 0 ? "Send at the Music's Rate" : "Send DSD\(to)")
+                      button: to == 0 ? "Send at the Music's Rate" : "Send DSD\(to)",
+                      done: to == 0 ? "BAE now sends at the music's rate" : "BAE now sends DSD\(to)", asks: n.dsd > 0 && to == 0)
     }
 
     /// Long without a dropout, over a cable, with a big buffer: Everyday plays with less delay.
@@ -117,7 +121,7 @@ struct Advisor {
         guard !n.wifi, n.buffer >= 100_000, b < n.buffer, !rough.contains(offered), !refused.contains(.mode(m)) else { return nil }
         return Advice(fix: .mode(m), title: "Your network is steady",
                       text: "Half an hour without a dropout. Everyday would play with \(Self.ms(b)) of delay in the receiver instead of \(Self.ms(n.buffer)).",
-                      button: "Use Everyday", trouble: false)
+                      button: "Use Everyday", trouble: false, asks: true)
     }
 
     private static func ms(_ us: Int) -> String { String(format: "%g ms", Double(us) / 1000) }

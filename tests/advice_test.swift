@@ -23,7 +23,7 @@ struct Rig {
     static func main() {
         var r = Rig(wifi: true, buffer: 20_000, cycle: 500)
         r.gap(2); ck("two dropouts are chance", r.fix == nil)
-        r.gap(); ck("three: Everyday", r.fix == .mode(.everyday))
+        r.gap(); ck("three: Everyday, by itself", r.fix == .mode(.everyday) && !r.a.advice!.asks)
         r.run(300); ck("it stays until it's read", r.fix == .mode(.everyday))
         r.run(400); ck("ten good minutes: gone", r.fix == nil)
 
@@ -40,11 +40,11 @@ struct Rig {
 
         r = Rig(wifi: true, buffer: 500_000, cycle: 1_000)
         r.n.target = 256; r.n.dsd = 256; r.n.sent = 352_800; r.run(5)
-        r.gap(3); ck("DSD256: DSD128", r.fix == .output(128))
+        r.gap(3); ck("DSD256: DSD128, by itself", r.fix == .output(128) && !r.a.advice!.asks)
         r.n.target = 1024; r.n.dsd = 1024; r.run(5)
         r.gap(3); ck("DSD512 isn't for this DAC: DSD256", r.fix == .output(256))
         r.n.target = 64; r.n.dsd = 64; r.run(5)
-        r.gap(3); ck("DSD64: PCM, with a word on the volume", r.fix == .output(0) && r.a.advice!.text.contains("amp down"))
+        r.gap(3); ck("DSD64: PCM, with a word on the volume", r.fix == .output(0) && r.a.advice!.text.contains("amp down") && r.a.advice!.asks)
 
         r = Rig(wifi: false, buffer: 5_000, cycle: 500)
         r.gap(3); ck("Quick on a cable: Everyday", r.fix == .mode(.everyday))
@@ -75,7 +75,7 @@ struct Rig {
 
         r = Rig(wifi: false, buffer: 500_000, cycle: 1_000)
         r.run(1700); ck("not yet half an hour", r.fix == nil)
-        r.run(200); ck("steady on a cable: a shorter delay", r.fix == .mode(.everyday) && !r.a.advice!.trouble)
+        r.run(200); ck("steady on a cable: a shorter delay", r.fix == .mode(.everyday) && !r.a.advice!.trouble && r.a.advice!.asks)
         r.a.refuse(); r.run(4000); ck("refused: not again", r.fix == nil)
         var next = Rig(wifi: false, buffer: 500_000, cycle: 1_000, rough: r.a.rough)
         next.run(4000); ck("nor after a restart", next.fix == nil)

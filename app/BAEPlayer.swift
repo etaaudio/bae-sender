@@ -290,6 +290,26 @@ struct Sheet: ViewModifier {
     }
 }
 
+/// BAE's own rows in ETA's panel, under Details for Experts: the receiver with its update, and whether BAE may change settings.
+struct ExpertRow: View {
+    @ObservedObject var engine: AudioEngine
+    let name: String, caption: String, toggle: AnyView
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            CheckUpdate(p: engine, name: name, caption: caption, toggle: toggle)
+            HStack {
+                VStack(alignment: .leading, spacing: 1) {
+                    Text("Fix dropouts automatically")
+                    Text(engine.fixes ? "BAE changes settings when the sound keeps dropping out" : "BAE only suggests; your settings stay")
+                        .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 8)
+                Toggle("Fix dropouts automatically", isOn: $engine.fixes).labelsHidden().toggleStyle(.switch).controlSize(.mini)
+            }
+        }
+    }
+}
+
 /// The Mac's glass buttons, where it has them.
 struct GlassButtons: ViewModifier {
     var prominent = false
@@ -970,7 +990,7 @@ struct PlayerView: View {
     private var receiver: some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
         return Grow(open: panel, still: still, done: { folded = !panel }) {
-            EtaPanel(p: engine, pairedRow: { AnyView(CheckUpdate(p: engine, name: $0, caption: $1, toggle: $2)) }, sidebar: true).scrollContentBackground(.hidden)
+            EtaPanel(p: engine, pairedRow: { AnyView(ExpertRow(engine: engine, name: $0, caption: $1, toggle: $2)) }, sidebar: true).scrollContentBackground(.hidden)
                 .background(Color.paper.opacity(0.7)).background(.regularMaterial).clipShape(shape)
                 .overlay { shape.strokeBorder(.white.opacity(0.18)).allowsHitTesting(false) }
                 .shadow(color: .black.opacity(0.3), radius: 14, y: 4)
@@ -1008,6 +1028,7 @@ struct PlayerView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if parts.state != .ok || parts.error != nil || engine.state == .paused(.noService) { installCard.padding(.bottom, 12) }
+                if let c = engine.changed { changedCard(c.advice).padding(.bottom, 12) }
                 if let a = engine.advice { adviceCard(a).padding(.bottom, 12) }
                 path
                 section("Presets", peek: m.name, open: $showPresets) { presets }
@@ -1082,6 +1103,21 @@ struct PlayerView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(Sheet(lit: a.trouble ? .asked : .calm))
+    }
+
+    /// What BAE changed by itself, and the way back.
+    private func changedCard(_ a: Advice) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(a.done).font(.system(size: 14, weight: .semibold))
+            Text(a.text).foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Button("OK") { engine.keepChange() }.modifier(GlassButtons(prominent: true)).tint(.tileBlue)
+                Button("Undo") { engine.undoChange() }.help("BAE then asks before it changes anything, until you quit BAE Player")
+            }.padding(.top, 2)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(Sheet(lit: .calm))
     }
 
     private var toneColor: Color {
