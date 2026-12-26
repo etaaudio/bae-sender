@@ -1,15 +1,15 @@
 // BAE Player: the BAE extension's popup, as a Mac window, driving eta-bae's engine.
 // SPDX-License-Identifier: MPL-2.0
 // Design: docs/designs/eta-bae.md, "Visual design" and item 13. Colours and layout follow
-// bae/popup.html: ink, soft, groove, calm (blue), asked (amber), the signal-path wire. The window is ETA Player's: one
-// colour behind everything (paper, BAE's amber), the receiver and the Tone bar floating over it as glass.
+// bae/popup.html: ink, soft, groove, calm, asked, the signal-path wire. The colours are the icon's: blue (calm), green for what's on (glow), coral for a closer look (asked). The window is ETA Player's: one
+// colour behind everything (paper), the receiver and the Tone bar floating over it as glass.
 import AppKit
 import Combine
 import ServiceManagement
 import SwiftUI
 import UniformTypeIdentifiers
 
-// MARK: - BAE's palette (bae/popup.html :root), light and dark
+// MARK: - BAE's palette (app/BAEPlayer.icon's colours), light and dark
 
 extension Color {
     static func bae(_ light: UInt32, _ dark: UInt32) -> Color {
@@ -18,9 +18,9 @@ extension Color {
             return NSColor(srgbRed: CGFloat(v >> 16 & 255) / 255, green: CGFloat(v >> 8 & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1)
         })
     }
-    static let paper = bae(0xf8dfc2, 0x3d2211), card = bae(0xfdf2e5, 0x4e301c), well = bae(0xf5e6d2, 0x3a2112), ink = bae(0x16181d, 0xf6eddd), soft = bae(0x55514a, 0xc0b49e)
-    static let groove = bae(0xe4cbb0, 0x6d4a31), calm = bae(0x1f5cbc, 0x7db3ff), asked = bae(0x8f5200, 0xf2ab3f)
-    static let glow = bae(0xe8a33d, 0xe8a33d), tileBlue = bae(0x3478f6, 0x3478f6), alarm = bae(0xb32b22, 0xff8a7f)
+    static let paper = bae(0xedf1f8, 0x1c2029), card = bae(0xffffff, 0x2a303c), well = bae(0xe8edf6, 0x181c24), ink = bae(0x16181d, 0xf2f4f8), soft = bae(0x545b69, 0xaab2c1)
+    static let groove = bae(0xd0d7e4, 0x465063), calm = bae(0x2a63d0, 0x7dadff), asked = bae(0xbd3f2a, 0xff9180)
+    static let glow = bae(0x19b89a, 0x3fdcbb), tileBlue = bae(0x2f6fe0, 0x6fa4ff), alarm = bae(0xa80f45, 0xff86ab)
 }
 
 // MARK: - Settings model
@@ -861,7 +861,7 @@ struct Stage: View {
                 let hw = { (t: Double) in min(146, half * 1.12 * (1 + 0.25 * t)) }, back = front - depth
                 let bow = mono ? 0 : e * 40 * pow(sinA, 1.3)
                 let yAt = { (base: Double, pan: Double, t: Double) in base - bow * (1 + 0.4 * t) * (1 - pan * pan) }
-                let blue: Color = on ? .calm : .soft, line: Color = far && on ? .glow : blue
+                let blue: Color = on ? .calm : .soft, line: Color = far && on ? .asked : blue
                 if e > 0.02 {
                     var p = Path()
                     for i in 0...24 { let pan = -1 + Double(i) / 12; let pt = CGPoint(x: cx + pan * hw(0), y: yAt(front + 7, pan, 0)); i == 0 ? p.move(to: pt) : p.addLine(to: pt) }
@@ -890,7 +890,7 @@ struct Stage: View {
                 let width = e < 0.05 ? "Between your ears" : mono ? "Centre" : "±\(Int(angle.rounded()))°"
                 let stage = !on ? "off" : e < 0.05 ? "inside your head" : mono ? "one source, full depth" : e < 0.6 ? "opening up" : "wide and deep"
                 ctx.draw(Text("Width").font(.system(size: 10)).foregroundColor(.soft), at: CGPoint(x: 0, y: 5), anchor: .leading)
-                ctx.draw(Text(width).font(.system(size: 13, weight: .semibold)).foregroundColor(far && on ? .glow : on ? .ink : .soft), at: CGPoint(x: 0, y: 20), anchor: .leading)
+                ctx.draw(Text(width).font(.system(size: 13, weight: .semibold)).foregroundColor(far && on ? .asked : on ? .ink : .soft), at: CGPoint(x: 0, y: 20), anchor: .leading)
                 ctx.draw(Text("Stage").font(.system(size: 10)).foregroundColor(.soft), at: CGPoint(x: 300, y: 5), anchor: .trailing)
                 ctx.draw(Text(stage).font(.system(size: 13, weight: .semibold)).foregroundColor(on ? .ink : .soft), at: CGPoint(x: 300, y: 20), anchor: .trailing)
             }
@@ -1056,7 +1056,7 @@ struct PlayerView: View {
             if parts.state != .notInApplications && parts.state != .newerInstalled {
                 HStack(spacing: 10) {
                     Button(parts.state == .outdated ? "Update" : parts.state == .ok ? "Repair" : "Install") { parts.install() }
-                        .modifier(GlassButtons(prominent: true)).tint(.asked).disabled(parts.busy)
+                        .modifier(GlassButtons(prominent: true)).tint(.bae(0xbd3f2a, 0xc4452f)).disabled(parts.busy)
                     if parts.busy { ProgressView().controlSize(.small) }
                 }.padding(.top, 2)
             }
@@ -1064,7 +1064,7 @@ struct PlayerView: View {
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .modifier(Sheet(lit: .glow))
+        .modifier(Sheet(lit: .asked))
     }
 
     private var toneColor: Color {
@@ -1432,7 +1432,7 @@ struct PlayerView: View {
                     if m.xfMode != "mono" && m.xfMode != "resistor" {
                         Knob(label: "Amount", value: $m.fdb, range: 1...15, step: 0.5, format: { "\u{2212}\($0.formatted()) dB" }, onChange: m.feedMoved)
                         Knob(label: "Cutoff", value: $m.fhz, range: 300...2000, step: 10, format: { "\(Int($0)) Hz" }, onChange: m.feedMoved)
-                        Knob(label: "Delay", value: $m.fus, range: 100...700, step: 10, format: { "\(Int($0)) µs" }, tint: m.fus > 630 ? .glow : .calm, onChange: m.feedMoved)
+                        Knob(label: "Delay", value: $m.fus, range: 100...700, step: 10, format: { "\(Int($0)) µs" }, tint: m.fus > 630 ? .asked : .calm, onChange: m.feedMoved)
                         GeometryReader { g in   // ticks at their real places on the 100-700 µs slider
                             ForEach([(100.0, "100"), (280, "280"), (630, "630"), (700, "700")], id: \.0) { us, t in
                                 Text(t).font(.system(size: 10)).foregroundStyle(us == 630 ? Color.asked : Color.soft)
