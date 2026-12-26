@@ -19,4 +19,7 @@ int status_take_dsd(void);   /* 0 auto, 1 native, 2 DoP, -1 not asked: bae_sende
 bool status_take_rx_pair(char out[2 * ETA_DEVID_LEN + 1]);
 bool status_take_rx_output(char *out, size_t cap);
 bool status_take_group(char *out, size_t cap);
+int status_take_ahead(void);
+bool status_take_interface(char *out, size_t cap);
+void status_interface(const char *mode, const char *name);
 #endif
