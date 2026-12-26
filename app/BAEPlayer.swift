@@ -828,7 +828,7 @@ struct PlayerView: View {
             sound.frame(minWidth: 520, idealWidth: 560, maxWidth: 640)
             Divider()
             VStack(spacing: 0) {
-                EtaPanel(p: engine, underReceiver: AnyView(CheckUpdate(p: engine))).scrollContentBackground(.hidden)
+                EtaPanel(p: engine, pairedRow: { AnyView(CheckUpdate(p: engine, name: $0, caption: $1, toggle: $2)) }).scrollContentBackground(.hidden)
                 Divider()
                 HStack {
                     Text("Update the receiver from a file").foregroundStyle(Color.soft)
