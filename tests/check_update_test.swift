@@ -57,7 +57,7 @@ func ck(_ what: String, _ ok: Bool) { if !ok { bad += 1; print("FAIL \(what)") }
             if got != want { bad += 1; print("FAIL \(what): \(got)") }
         }
         func up(_ s: String, _ v: String = "1.2.0-beta.2") -> [String: Any] { ["rx_version": v, "update": ["state": s, "version": "1.2.0-beta.3", "percent": 42, "error": "It went back."] as [String: Any]] }
-        let new = Releases.Found.new(version: "1.2.0-beta.3", test: true, file: .init(url: URL(string: "https://x")!, sha256: "")), c = "Check for update"
+        let new = Releases.Found.new(version: "1.2.0-beta.3", test: true, file: .init(url: URL(string: "https://x")!, sha256: "")), c = "Check for Update"
         row("nothing pressed", want: "βETA OS 1.2.0-beta.2 / Installed / \(c)")
         row("found", [:], new, want: "1.2.0-beta.3 is available / Test version. The music stops for about a minute. / Install")
         row("found, but the download failed", [:], new, error: "No internet connection.", want: "1.2.0-beta.3 is available / No internet connection. / Install")
@@ -75,7 +75,7 @@ func ck(_ what: String, _ ok: Bool) { if !ok { bad += 1; print("FAIL \(what)") }
         }
         // counts towards the 60 an hour of this internet address, and the user's own button needs those
         if args.count == 2, args[1] == "limited" { print("live, running \(b2): \(await Releases.check(repo: repo, running: b2))") }
-        print(bad == 0 ? "ok   Check for update: offers the right release" : "\(bad) failed")
+        print(bad == 0 ? "ok   Check for Update: offers the right release" : "\(bad) failed")
         exit(bad == 0 ? 0 : 1)
     }
 }

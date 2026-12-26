@@ -23,6 +23,7 @@ void bae_sender_rx_pair(const char *hex);
 void bae_sender_rx_output(const char *ids);
 void bae_sender_group(const char *list);
 void bae_sender_set_rx_buffer(uint32_t us);   /* asks the receiver; what it can't do shows as last_error in the status */
+void bae_sender_set_rx_block(uint32_t us);    /* the receiver's USB cycle, 0 = automatic; what it can't do shows as last_error */
 void bae_sender_set_cycle(uint32_t us);       /* the send cycle (SPEC 1.6), checked by the caller; eta_send.c saves it */
 void bae_sender_autoswitch(bool on);          /* play to another receiver when ours is gone (SPEC 11.5); eta_send.c saves it */
 void bae_sender_set_dsd(int how);             /* how DSD goes out: 0 auto, 1 native only, 2 DoP; eta_send.c saves it */
