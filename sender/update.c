@@ -2,6 +2,7 @@
 #include "../eta-sender/mac/Daemon/update.c"   /* MIT: sender/LICENSE-ETA */
 #include "update.h"
 #include <pthread.h>
+#include <stdatomic.h>
 #include <time.h>
 
 static pthread_mutex_t mu = PTHREAD_MUTEX_INITIALIZER;
