@@ -1008,6 +1008,7 @@ struct PlayerView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 0) {
                 if parts.state != .ok || parts.error != nil || engine.state == .paused(.noService) { installCard.padding(.bottom, 12) }
+                if let a = engine.advice { adviceCard(a).padding(.bottom, 12) }
                 path
                 section("Presets", peek: m.name, open: $showPresets) { presets }
                 section("Sound path", peek: m.order == Array(0..<7) ? "" : "Your own order", open: $showOrder) { soundPath }
@@ -1066,6 +1067,21 @@ struct PlayerView: View {
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
         .modifier(Sheet(lit: .asked))
+    }
+
+    /// The sound keeps dropping out, and what would help: one button does it.
+    private func adviceCard(_ a: Advice) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(a.title).font(.system(size: 14, weight: .semibold))
+            Text(a.text + " The music stops for a moment.").foregroundStyle(Color.soft).fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 10) {
+                Button(a.button) { engine.takeAdvice() }.modifier(GlassButtons(prominent: true)).tint(a.trouble ? .bae(0xbd3f2a, 0xc4452f) : .tileBlue)
+                Button("Not Now") { engine.refuseAdvice() }
+            }.padding(.top, 2)
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .modifier(Sheet(lit: a.trouble ? .asked : .calm))
     }
 
     private var toneColor: Color {

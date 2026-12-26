@@ -158,6 +158,11 @@ final class AudioEngine: ObservableObject {
     @Published private(set) var activeIface = ""
     @Published private(set) var outRate: Float64 = 0
 
+    /// What to change when the sound keeps dropping out (Advice.swift): shown with a button, never done by itself.
+    @Published private(set) var advice: Advice?
+    private var advisor = Advisor(rough: Set(UserDefaults.standard.stringArray(forKey: "roughSettings") ?? []))
+    private var want: Want?   // a mode from the advice, on its way to the receiver: EtaPanel does the same with its own
+
     private var conn = AudioEngine.connect()
 
     /// A connection to baed. One made while baed's job was unregistered (an update swaps its files)
@@ -272,6 +277,59 @@ final class AudioEngine: ObservableObject {
         }]
     }
 
+    private var onWifi: Bool {
+        (interfaces["interfaces"] as? [[String: Any]] ?? []).contains { $0["name"] as? String == sender["interface"] as? String && $0["kind"] as? String == "wifi" }
+    }
+
+    /// This second's counters, to the advisor.
+    private func advise() {
+        func ms(_ k: String) -> Int { Int((((sender[k] as? NSNumber)?.doubleValue ?? 0) * 1000).rounded()) }
+        func n(_ d: [String: Any], _ k: String) -> Int { (d[k] as? NSNumber)?.intValue ?? 0 }
+        let rx = sender["rx"] as? [String: Any] ?? [:]
+        let from = sender["group"] as? [[String: Any]] ?? [rx]   // several receivers: any of them
+        var now = Advisor.Now()
+        now.receiver = sender["receiver"] as? String ?? ""
+        now.iface = sender["interface"] as? String ?? ""
+        now.wifi = onWifi
+        now.buffer = ms("buffer_ms"); now.min = ms("buffer_min_ms"); now.cycle = n(sender, "cycle_setting_us")
+        now.target = outTarget; now.dsd = outDSD; now.dsdHow = dsdHow
+        now.rate = rate; now.sent = stageRate; now.processing = processing
+        now.stream = n(sender, "generation")
+        now.playing = state == .playing && rx["output_running"] as? Bool == true
+        now.gaps = from.reduce(0) { $0 + n($1, "gaps") }
+        now.dry = from.reduce(0) { $0 + n($1, "underruns") }
+        now.late = n(sender, "late_cycles")
+        if var w = want {
+            if w.done(now.buffer, now.cycle, nil) { want = nil }
+            else { if let cmd = w.next(now.buffer, now.cycle) { run(cmd) }; want = w }
+        }
+        advisor.see(now, at: ProcessInfo.processInfo.systemUptime)
+        showAdvice()
+    }
+
+    private func showAdvice() {
+        if advice != advisor.advice { advice = advisor.advice }
+        let r = advisor.rough.sorted()
+        if r != UserDefaults.standard.stringArray(forKey: "roughSettings") ?? [] { UserDefaults.standard.set(r, forKey: "roughSettings") }
+    }
+
+    func takeAdvice() {
+        guard let a = advice else { return }
+        switch a.fix {
+        case .mode(let m):
+            let wifi = onWifi
+            let min = Int((((sender["buffer_min_ms"] as? NSNumber)?.doubleValue ?? 10) * 1000).rounded())
+            want = Want(buffer: m.buffer(min: min, wifi: wifi), cycle: m.cycle(wifi: wifi), until: ProcessInfo.processInfo.systemUptime + 8)
+        case .processing(let x): processing = x
+        case .output(let x): outTarget = x
+        }
+        advisor.forget()
+        showAdvice()
+        tick()   // the first command goes now
+    }
+
+    func refuseAdvice() { advisor.refuse(); showAdvice() }
+
     private func tick() {
         refreshChosen()
         let m = xpc_dictionary_create(nil, nil, 0)
@@ -302,7 +360,7 @@ final class AudioEngine: ObservableObject {
         guardDB = (j["guard_db"] as? NSNumber)?.floatValue ?? 0
         sender = j["sender"] as? [String: Any] ?? [:]
         peers = j["peers"] as? [String: Any] ?? [:]
-        defer { forPanel() }
+        defer { forPanel(); advise() }
         if j["attached"] as? Bool != true { state = .paused(.noDriver); return }
         state = j["running"] as? Bool == true && sender["state"] as? String == "STREAMING" ? .playing : .idle
     }
