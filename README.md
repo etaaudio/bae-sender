@@ -14,11 +14,11 @@
 ## Set it up
 
 1. [Download](https://github.com/etaaudio/bae-sender/releases/latest) the file that ends in `macOS.pkg` and open it. If macOS blocks it, go to System Settings → Privacy & Security and choose **Open Anyway**.
-2. In System Settings → Sound → Output, choose **BAE**.
-3. Turn your amp down and play music in any app.
+2. Turn your amp **down**.
+3. In System Settings → Sound → Output, choose **BAE**, and play music in any app.
 4. Open **BAE Player** and try **B-Mode** for more bass, or **Harmonics** for the warmth of a tube amp.
 
-Want the sound untouched again? Choose **ETA** as the output. That is [ETA](https://github.com/etaaudio/ETA), which works next to BAE.
+Want the sound untouched again? **Turn your amp down first**, as it can get much louder, then choose **ETA** as the output. That is [ETA](https://github.com/etaaudio/ETA), which works next to BAE.
 
 Use it on a home network you trust: there is **no password or encryption** yet. The picture uses sample data.
 
