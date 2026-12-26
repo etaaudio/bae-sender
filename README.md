@@ -2,7 +2,7 @@
 
 **BAE's sound for [ETA](https://github.com/etaaudio/ETA).** A second output on your Mac, **BAE**, next to ETA's own output. Play to it and your music goes to your ETA receiver through BAE's tone controls; play to ETA's own output for bit-perfect sound, as before. Nothing in ETA changes.
 
-> **Version 1.1.10.** Apple Silicon Macs with macOS 14.2 or later, and an ETA receiver. Like ETA, there's no authentication or encryption on the network: use it on a direct cable or a home network you trust. The installer isn't notarized yet.
+> **Version 1.2.5.** Apple Silicon Macs with macOS 14.2 or later, and an ETA receiver. Like ETA, there's no authentication or encryption on the network: use it on a direct cable or a home network you trust. The installer isn't notarized yet.
 
 ## The ETA system
 
@@ -30,7 +30,7 @@ BAE Sender imports [eta-sender](https://github.com/etaaudio/eta-sender), which i
   - **Sound path:** the effects in any order. [Preset links](https://bestaudioenhancer.com) from BAE for Chrome 5.3 work here and sound the same.
   - **Gain** and a **peak guard** that holds peaks at −0.3 dBFS, or only limits the gain. The DC, rumble and aliasing the effects add are kept under set limits: [measured](docs/sound-checks.md).
 - **Output rate:** the source's rate, any PCM rate the DAC lists, or **DSD64 to DSD1024** (native, or DoP where the DAC has no native DSD), from what the receiver reports. The audio is upsampled once, before the effects, with your choice of filter (linear phase, long linear phase, minimum phase, Sinc); DSD goes through a 5th- or 7th-order noise-shaping modulator.
-- **Its own ETA sender:** BAE pairs with the receiver like a second computer. The receiver plays whichever sender started music last, so BAE and ETA take turns without switching anything. Turn that receiver off and another on, and the music follows by itself; BAE Player says so, and has a switch to turn that off. Mind the volume: the other amp may be louder.
+- **Its own ETA sender:** BAE pairs with the receiver like a second computer. The receiver plays whichever sender started music last, so BAE and ETA take turns without switching anything. Turn that receiver off and another on, and the music follows by itself; BAE Player says so, and has a switch to turn that off. A second receiver you turn on while music plays joins in, with the same switch. Mind the volume: the other amp may be louder.
 - **Network:** Automatic (wired first, switching after 2 s without the receiver) or a fixed interface.
 - **ETA Player's settings, all in view:** receiver status, Sender mode, send cycle, receiver buffer, DSD, network path, receivers and outputs sit beside the tone controls. It's ETA Player's own panel, built from ETA, so the two stay the same: how it plays at a glance, and Quick, Everyday or Smooth. The window looks like ETA Player's too: Liquid Glass on macOS 26 and later, and the receiver folds into three icons at the top.
 - **Updates, only when you press the button:** *Check for Update* beside the receiver, under *Details for Experts*, updates a βETA OS or Lyte OS receiver over the network (or choose its `.update` file); *Check for Updates…* in the BAE Player menu updates BAE.
