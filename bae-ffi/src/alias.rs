@@ -2,7 +2,7 @@
 // Aliasing: harmonics above half the rate that fold back into hearing as tones that aren't in the music. A full-scale
 // tone goes through each style at full drive; whatever comes out between 20 Hz and 20 kHz that isn't one of its
 // harmonics (or within 100 Hz of one) is counted, the loudest one, in dBFS.
-// The tables in docs/sound-checks.md:  cargo test --release alias_table -- --ignored --nocapture
+// As a table:  cargo test --release alias_table -- --ignored --nocapture
 use crate::dsp::{Dsp, Settings};
 use crate::safety::styles;
 use std::f64::consts::PI;
