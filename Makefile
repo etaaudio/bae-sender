@@ -32,10 +32,12 @@ build/BAE.driver: driver/BAEDriver.c driver/Info.plist shared/ring.c shared/ring
 APP := build/BAE Player.app
 # It carries BAE's system parts in Contents/Resources/Install and installs them itself (installer/install.sh,
 # on first launch, with an administrator's password): the DMG is drag-to-Applications.
+# Its icon is app/BAEPlayer.icon, in glass layers (Icon Composer opens it). After a change, with Xcode 26 or newer:
+#   xcrun actool "$PWD/app/BAEPlayer.icon" --compile "$PWD/app" --app-icon BAEPlayer --platform macosx --minimum-deployment-target 14.0 --output-partial-info-plist /dev/null
 app: ffi build/bae-player driver daemon
 	rm -rf "$(APP)" && mkdir -p "$(APP)/Contents/MacOS" "$(APP)/Contents/Resources/Install"
 	sed 's/__VERSION__/$(VERSION)/' app/Info.plist > "$(APP)/Contents/Info.plist"
-	cp app/BAEPlayer.icns "$(APP)/Contents/Resources/"
+	cp app/BAEPlayer.icns app/Assets.car "$(APP)/Contents/Resources/"
 	cp build/bae-player "$(APP)/Contents/MacOS/BAE Player"
 	cp -R build/BAE.driver "$(APP)/Contents/Resources/Install/"
 	cp build/baed daemon/com.etaaudio.baed.plist installer/install.sh installer/uninstall.sh "$(APP)/Contents/Resources/Install/"
