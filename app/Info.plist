@@ -12,6 +12,8 @@
 	<string>BAE Player</string>
 	<key>CFBundleIconFile</key>
 	<string>BAEPlayer</string>
+	<key>CFBundleIconName</key>
+	<string>BAEPlayer</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
