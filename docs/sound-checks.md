@@ -201,6 +201,30 @@ guard no longer clips a second time without oversampling, and holds peaks for a 
 
 After the effects, changing to the DAC's rate adds images at -91 or lower (`tests/test_resample.c`).
 
+## Rounding in the upsampler and the DSD modulator
+
+Both work on several numbers at once, which costs less of the Mac. `make check` compares them with the plain way, one number at a time:
+
+- **Upsampling:** only the rounding changes. With noise at full scale it's -142 dBFS or lower with every filter; the plain way it was -130 or lower,
+  next to the same sums in double precision. The images above are the same.
+- **DSD:** left and right side by side give exactly the same bits.
+
+| % of one M1 core, both channels | Rates, kHz | Plain | Now |
+|---|---|---|---|
+| Linear | 48 to 768 | 7.0 | 1.5 |
+| Long linear | 48 to 768 | 36.3 | 3.9 |
+| Minimum phase | 48 to 768 | 6.3 | 1.0 |
+| Sinc, first stage | 48 to 96 | 9.8 | 1.0 |
+| Sinc, second stage | 96 to 768 | 1.1 | 0.3 |
+| Step to DSD | 384 to 3072 | 2.2 | 1.2 |
+| Filter down | 768 to 384 | 9.0 | 1.4 |
+| Modulator, standard | DSD64 | 7.2 | 2.5 |
+| Modulator, standard | DSD256 | 27.5 | 10.4 |
+| Modulator, standard | DSD512 | 51.9 | 18.4 |
+| Modulator, standard | DSD1024 | 100.9 | 37.3 |
+
+The modulator's plain figure was shared by two threads; now it's one. Precision costs about the same. Measured on a busy Mac: `make bench` again gives a little more or less.
+
 ## Again
 
 ```sh
