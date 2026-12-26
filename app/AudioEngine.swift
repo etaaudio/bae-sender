@@ -158,6 +158,24 @@ final class AudioEngine: ObservableObject {
     @Published private(set) var activeIface = ""
     @Published private(set) var outRate: Float64 = 0
 
+    /// Change settings by itself when the sound keeps dropping out.
+    @Published var fixes: Bool = UserDefaults.standard.object(forKey: "fixDropouts") as? Bool ?? true {
+        didSet { UserDefaults.standard.set(fixes, forKey: "fixDropouts")
+            held = false
+            if !fixes, making != nil { want = nil; making = nil }   // one on its way stops here
+        }
+    }
+    /// What it changed by itself, until OK, Undo or another choice of the user's.
+    @Published private(set) var changed: Changed?
+    struct Setup: Equatable { var buffer: Int, cycle: Int, processing: Int, target: Int }
+    struct Changed: Equatable { let advice: Advice, before: Setup, after: Setup }
+    private var held = false   // undone, or the receiver didn't take it: from here it only asks, until BAE Player quits
+    private var making: (advice: Advice, before: Setup)?   // a mode on its way that nobody pressed a button for
+    /// What to change, shown with a button: when it isn't to be done by itself (Advice.swift).
+    @Published private(set) var advice: Advice?
+    private var advisor = Advisor(rough: Set(UserDefaults.standard.stringArray(forKey: "roughSettings") ?? []))
+    private var want: Want?   // a mode from the advice, on its way to the receiver: EtaPanel does the same with its own
+
     private var conn = AudioEngine.connect()
 
     /// A connection to baed. One made while baed's job was unregistered (an update swaps its files)
@@ -272,6 +290,90 @@ final class AudioEngine: ObservableObject {
         }]
     }
 
+    private var onWifi: Bool {
+        (interfaces["interfaces"] as? [[String: Any]] ?? []).contains { $0["name"] as? String == sender["interface"] as? String && $0["kind"] as? String == "wifi" }
+    }
+
+    /// This second's counters, to the advisor.
+    private func advise() {
+        func n(_ d: [String: Any], _ k: String) -> Int { (d[k] as? NSNumber)?.intValue ?? 0 }
+        let rx = sender["rx"] as? [String: Any] ?? [:]
+        let from = sender["group"] as? [[String: Any]] ?? [rx]   // several receivers: any of them
+        var now = Advisor.Now()
+        now.receiver = sender["receiver"] as? String ?? ""
+        now.iface = sender["interface"] as? String ?? ""
+        now.wifi = onWifi
+        now.buffer = us("buffer_ms", 0); now.min = us("buffer_min_ms", 10); now.cycle = n(sender, "cycle_setting_us")
+        now.target = outTarget; now.dsd = outDSD; now.dsdHow = dsdHow
+        now.rate = rate; now.sent = stageRate; now.processing = processing
+        now.stream = n(sender, "generation")
+        now.playing = state == .playing && rx["output_running"] as? Bool == true
+        now.gaps = from.reduce(0) { $0 + n($1, "gaps") }
+        now.dry = from.reduce(0) { $0 + n($1, "underruns") }
+        now.late = n(sender, "late_cycles")
+        pursue()
+        advisor.see(now, at: ProcessInfo.processInfo.systemUptime)
+        if let c = changed, setup != c.after { changed = nil }   // the user chose something else since
+        if fixes, !held, want == nil, let a = advisor.advice, !a.asks { make(a, alone: true) }
+        showAdvice()
+    }
+
+    private func us(_ k: String, _ none: Double) -> Int { Int((((sender[k] as? NSNumber)?.doubleValue ?? none) * 1000).rounded()) }
+    private var setup: Setup { Setup(buffer: us("buffer_ms", 0), cycle: (sender["cycle_setting_us"] as? NSNumber)?.intValue ?? 0, processing: processing, target: outTarget) }
+
+    /// The next command of a mode on its way, and whether it got there.
+    private func pursue() {
+        guard var w = want else { return }
+        let now = setup
+        if !w.done(now.buffer, now.cycle, nil) {
+            if let cmd = w.next(now.buffer, now.cycle) { run(cmd) }
+            want = w
+            return
+        }
+        want = nil
+        guard let m = making else { return }
+        making = nil
+        if now.buffer == w.buffer && now.cycle == w.cycle { changed = Changed(advice: m.advice, before: m.before, after: now) } else { held = true }
+    }
+
+    private func make(_ a: Advice, alone: Bool) {
+        let before = setup
+        changed = nil
+        making = nil
+        switch a.fix {
+        case .mode(let m):
+            let min = us("buffer_min_ms", 10)
+            want = Want(buffer: m.buffer(min: min, wifi: onWifi), cycle: m.cycle(wifi: onWifi), until: ProcessInfo.processInfo.systemUptime + 8)
+            if alone { making = (a, before) }
+            pursue()
+        case .processing(let x): processing = x
+        case .output(let x): outTarget = x
+        }
+        if alone, want == nil { changed = Changed(advice: a, before: before, after: setup) }
+        advisor.forget()
+    }
+
+    private func showAdvice() {
+        if advice != advisor.advice { advice = advisor.advice }
+        let r = advisor.rough.sorted()
+        if r != UserDefaults.standard.stringArray(forKey: "roughSettings") ?? [] { UserDefaults.standard.set(r, forKey: "roughSettings") }
+    }
+
+    func takeAdvice() { if let a = advice { make(a, alone: false); showAdvice() } }
+    func refuseAdvice() { advisor.refuse(); showAdvice() }
+    func keepChange() { changed = nil }
+    func undoChange() {
+        guard let c = changed else { return }
+        held = true
+        changed = nil
+        if processing != c.before.processing { processing = c.before.processing }
+        if outTarget != c.before.target { outTarget = c.before.target }
+        if c.before.buffer != c.after.buffer || c.before.cycle != c.after.cycle {
+            want = Want(buffer: c.before.buffer, cycle: c.before.cycle, until: ProcessInfo.processInfo.systemUptime + 8)
+            pursue()
+        }
+    }
+
     private func tick() {
         refreshChosen()
         let m = xpc_dictionary_create(nil, nil, 0)
@@ -302,7 +404,7 @@ final class AudioEngine: ObservableObject {
         guardDB = (j["guard_db"] as? NSNumber)?.floatValue ?? 0
         sender = j["sender"] as? [String: Any] ?? [:]
         peers = j["peers"] as? [String: Any] ?? [:]
-        defer { forPanel() }
+        defer { forPanel(); advise() }
         if j["attached"] as? Bool != true { state = .paused(.noDriver); return }
         state = j["running"] as? Bool == true && sender["state"] as? String == "STREAMING" ? .playing : .idle
     }
