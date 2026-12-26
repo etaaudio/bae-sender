@@ -69,9 +69,9 @@ build/baed: $(DAEMON_OBJ) $(RLIB)
 	codesign --force -s - $@
 
 # BAE Player is only the window: io.c for the harmonics readout and preset names, no audio.
-build/bae-player: eta-sender/mac/App/EtaPanel.swift app/AudioEngine.swift app/BAEPlayer.swift app/Install.swift app/CheckUpdate.swift app/UpdateReceiver.swift app/bridging.h build/obj/io.o $(RLIB)
+build/bae-player: eta-sender/mac/App/EtaPanel.swift app/AudioEngine.swift app/BAEPlayer.swift app/Floating.swift app/Install.swift app/CheckUpdate.swift app/UpdateReceiver.swift app/bridging.h build/obj/io.o $(RLIB)
 	swiftc -O -Xlinker -S -swift-version 5 -target arm64-apple-macos$(MACOS) -parse-as-library -Xcc -Ibae-ffi/include -import-objc-header app/bridging.h \
-		app/BAEPlayer.swift app/AudioEngine.swift app/Install.swift app/CheckUpdate.swift app/UpdateReceiver.swift eta-sender/mac/App/EtaPanel.swift build/obj/io.o $(RLIB) \
+		app/BAEPlayer.swift app/Floating.swift app/AudioEngine.swift app/Install.swift app/CheckUpdate.swift app/UpdateReceiver.swift eta-sender/mac/App/EtaPanel.swift build/obj/io.o $(RLIB) \
 		-framework CoreAudio -framework AudioToolbox -framework ServiceManagement -o $@
 
 $(RLIB): bae-ffi/src/lib.rs bae-ffi/src/dsp.rs bae-ffi/Cargo.toml
