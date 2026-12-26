@@ -1,5 +1,5 @@
 # eta-bae build (GNU make 3.81, as shipped with macOS). Design: docs/designs/eta-bae.md, items 3 and 9.
-# ponytail: bench and pkg arrive with Phase 5.
+# ponytail: pkg arrives with Phase 5.
 VERSION := $(shell cat VERSION)
 MACOS    := 14.2
 TARGET   := aarch64-apple-darwin
@@ -119,6 +119,8 @@ check: $(RLIB)
 	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isender \
 		tests/test_resample.c sender/resample.c -o build/test_resample
 	build/test_resample
+	$(CC) $(CFLAGS) -Isender tests/test_resample.c sender/resample.c -o build/test_resample_shipped
+	build/test_resample_shipped shipped
 	$(CC) -O2 -std=c11 -Wall -Wextra -Werror -fsanitize=address,undefined -fno-sanitize-recover=all -Isender \
 		tests/test_dsd.c sender/dsd.c -o build/test_dsd
 	build/test_dsd
@@ -134,10 +136,16 @@ check: $(RLIB)
 	swiftc -swift-version 5 -parse-as-library -target arm64-apple-macos$(MACOS) app/CheckUpdate.swift app/UpdateReceiver.swift tests/check_update_test.swift -o build/check_update_test
 	build/check_update_test
 
+# What the filters and the DSD modulator cost, in percent of a core.
+bench:
+	mkdir -p build
+	$(CC) $(CFLAGS) -Isender tests/bench.c sender/resample.c sender/dsd.c -o build/bench
+	build/bench
+
 lint:
 	cargo clippy $(MANIFEST) --all-targets -- -D warnings
 
 clean:
 	rm -rf build bae-ffi/target
 
-.PHONY: all ffi driver app install-driver uninstall-driver check lint clean
+.PHONY: all bench ffi driver app install-driver uninstall-driver check lint clean

@@ -7,7 +7,7 @@
  *   DSD:  DSD64 to DSD1024. Upsampled once to 8x the source family (352.8 or 384 kHz), the effects
  *         there, then a short sinc stage to 64x (2.8 or 3.1 MHz), straight lines the rest of the
  *         way to the DSD bit rate, and a noise-shaping modulator (dsd.c, 5th or 7th order) to 1 bit,
- *         left and right on two real-time threads; sent as native DSD if the receiver lists it,
+ *         left and right side by side; sent as native DSD if the receiver lists it,
  *         else as DoP inside PCM.
  * The first upsampling filter is the listener's choice: linear phase, long linear phase, minimum
  * phase or Sinc (resample.c). The processing rate can run the whole Tone chain higher still (2x to 16x
@@ -26,8 +26,6 @@
 #include "eta_proto.h"
 #include "io.h"
 #include "resample.h"
-#include <dispatch/dispatch.h>
-#include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <math.h>
 #include <pthread.h>
@@ -263,42 +261,6 @@ static void effected(uint32_t r, uint32_t k, float *wet)
     memmove(down_stage, down_stage + 2 * k, (size_t)down_staged * 2 * sizeof(float));
 }
 
-/* One channel's bits for m samples at 8x the effects' rate (already through the sinc stage), from
- * bits[ch][at]: each is interpolated the rest of the way to the bit rate (straight lines: their images
- * sit at multiples of 2.8 MHz, out of everything's reach) and modulated at 50% for full scale, as
- * SACD does. */
-static void modulate(int ch, const float *wet, uint32_t m, uint32_t k_per, uint32_t at)
-{
-    for (uint32_t i = 0; i < m; i++) {
-        float x = wet[2 * i + ch];
-        x = x > 1 ? 1 : x < -1 ? -1 : x;
-        for (uint32_t j = 0; j < k_per; j++)
-            bits[ch][at + i * k_per + j] = (uint8_t)bae_sdm_bit(&sdm[ch], 0.5 * (prev[ch] + (x - prev[ch]) * (float)(j + 1) / (float)k_per));
-        prev[ch] = x;
-    }
-}
-
-/* The right channel's modulator runs here while the sender's thread does the left. */
-static struct { const float *wet; uint32_t m, k_per, at; } job;
-static dispatch_semaphore_t go, done;
-
-static void *right_channel(void *arg)
-{
-    (void)arg;
-    pthread_setname_np("BAE DSD right");
-    mach_timebase_info_data_t tb;
-    mach_timebase_info(&tb);
-    uint32_t ms = (uint32_t)(1000000ull * tb.denom / tb.numer);   /* 1 ms in ticks */
-    thread_time_constraint_policy_data_t p = { ms / 2, ms / 4, ms * 2 / 5, 1 };   /* as the sender's own thread */
-    thread_policy_set(mach_thread_self(), THREAD_TIME_CONSTRAINT_POLICY, (thread_policy_t)&p, THREAD_TIME_CONSTRAINT_POLICY_COUNT);
-    for (;;) {
-        dispatch_semaphore_wait(go, DISPATCH_TIME_FOREVER);
-        modulate(1, job.wet, job.m, job.k_per, job.at);
-        dispatch_semaphore_signal(done);
-    }
-    return NULL;
-}
-
 /* The last thing done to the sound: silence while it's muted, and no jump. */
 static bool mute;
 static void finish(float *x, uint32_t frames)
@@ -311,23 +273,14 @@ static void finish(float *x, uint32_t frames)
 static void make_bits(uint32_t r, uint32_t need, uint32_t k_per)
 {
     static float wet[2 * CHUNK], up8[2 * (8 * CHUNK + 8)];
-    if (!go) {   /* ponytail: the helper lives for the process, idle unless DSD goes out */
-        go = dispatch_semaphore_create(0);
-        done = dispatch_semaphore_create(0);
-        pthread_t t;
-        pthread_create(&t, NULL, right_channel, NULL);
-        pthread_detach(t);
-    }
     while (nbits < need) {
         uint32_t m = (need - nbits + k_per - 1) / k_per;
         if (m > CHUNK) m = CHUNK;
         effected(r, m, wet);
         uint32_t m8 = bae_rs_run(&rs2, wet, m, up8);   /* exactly 8 per sample: the ratio is 8/1 */
         finish(up8, m8);
-        job.wet = up8; job.m = m8; job.k_per = k_per / 8; job.at = nbits;
-        dispatch_semaphore_signal(go);
-        modulate(0, up8, m8, k_per / 8, nbits);
-        dispatch_semaphore_wait(done, DISPATCH_TIME_FOREVER);
+        /* straight lines the rest of the way: their images sit at multiples of 2.8 MHz, out of everything's reach */
+        bae_sdm_run2(sdm, up8, m8, k_per / 8, prev, bits[0] + nbits, bits[1] + nbits);
         nbits += m * k_per;
     }
 }
