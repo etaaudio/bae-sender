@@ -30,7 +30,7 @@ BAE Sender imports [eta-sender](https://github.com/etaaudio/eta-sender), which i
   - **Crossfeed:** light, medium, strong, custom or resistor, for headphones.
   - **Convolution** with an impulse response of yours (a WAV of up to 10 s): a room, or a correction for headphones or speakers.
   - **Sound path:** the effects in any order. [Preset links](https://bestaudioenhancer.com) from BAE for Chrome 5.3 work here and sound the same.
-  - **Gain** and a **peak guard** that holds peaks at −0.3 dBFS, or only limits the gain. The DC, rumble and aliasing the effects add are kept under set limits: [measured](sound-checks.md).
+  - **Gain** and a **peak guard** that holds peaks at −0.3 dBFS, or only limits the gain. The DC, rumble and aliasing the effects add are kept under set limits.
 - **Output rate:** the source's rate, any PCM rate the DAC lists, or **DSD64 to DSD1024** (native, or DoP where the DAC has no native DSD), from what the receiver reports. The audio is upsampled once, before the effects, with your choice of filter (linear phase, long linear phase, minimum phase, Sinc); DSD goes through a 5th- or 7th-order noise-shaping modulator.
 - **Its own ETA sender:** BAE pairs with the receiver like a second computer. The receiver plays whichever sender started music last, so BAE and ETA take turns without switching anything. Turn that receiver off and another on, and the music follows by itself; BAE Player says so, and has a switch to turn that off. A second receiver you turn on while music plays joins in, with the same switch. Mind the volume: the other amp may be louder.
 - **Network:** Automatic (wired first, switching after 2 s without the receiver) or a fixed interface.
