@@ -42,6 +42,9 @@ int main(void)
     assert(!sender_setting("cycle", "125") && status_take_cycle() == 125 && status_take_cycle() == 0);
     assert(!sender_setting("rx_buffer", "0.35") && status_take_rx_buffer() == 350);
     assert(!sender_setting("rx_buffer", "50") && status_take_rx_buffer() == 50000);
+    assert(sender_setting("rx_usb", "3") && sender_setting("rx_usb", "") && status_take_rx_block() == -1);
+    assert(!sender_setting("rx_usb", "0.5") && status_take_rx_block() == 500 && status_take_rx_block() == -1);
+    assert(!sender_setting("rx_usb", "auto") && status_take_rx_block() == 0);
     assert(!sender_setting("dsd", "dop") && status_take_dsd() == 2 && status_take_dsd() == -1);
     assert(sender_setting("autoswitch", "maybe") && sender_setting("autoswitch", "") && status_take_autoswitch() == -1);
     assert(!sender_setting("autoswitch", "off") && status_take_autoswitch() == 0 && !sender_setting("autoswitch", "on") && status_take_autoswitch() == 1 && status_take_autoswitch() == -1);

@@ -217,7 +217,7 @@ final class AudioEngine: ObservableObject {
         case "pair": ask("group", rest, cmd)   // BAE's sender picks its receiver with `group`
         case "group", "cycle", "dsd", "autoswitch", "unpair": ask(w[0], rest, cmd)
         case "sender": ask("sender_mode", rest, cmd)
-        case "rx":     // rx buffer <ms>, rx output <id> ..., rx pair <id>
+        case "rx":     // rx buffer <ms>, rx usb <ms|auto>, rx output <id> ..., rx pair <id>
             let r = rest.split(separator: " ", maxSplits: 1).map(String.init)
             if r.count == 2 { ask("rx_" + r[0], r[1], cmd) }
         default: message = "\(cmd): BAE doesn't have this"
