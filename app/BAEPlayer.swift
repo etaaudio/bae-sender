@@ -981,7 +981,8 @@ struct PlayerView: View {
     private func show(_ on: Bool) { kept = on; panel = on; if on { folded = false } }
 
     @ToolbarContentBuilder private var bar: some ToolbarContent {
-        ToolbarItem(placement: .principal) { Spacer() }   // the buttons to the right
+        // The buttons to the right. macOS's own spacer: a Spacer in an item could get glass behind it, a thin empty pill.
+        if #available(macOS 26, *) { ToolbarSpacer(.flexible, placement: .principal) } else { ToolbarItem(placement: .principal) { Spacer() } }
         ToolbarItem(placement: .primaryAction) {
             Menu {
                 Button("Update Receiver from a File…") { updateFile = nil; updating = true }
