@@ -199,7 +199,7 @@ int main(int argc, char **argv)
     bae_sender_stop();
     atomic_store(&quit_rx, true); atomic_store(&quit_app, true);
     pthread_join(rt, NULL); pthread_join(at, NULL);
-    const char *saved[] = { "device_id", "known", "sender_mode", "cycle_us", "group", "auto_switch" };
+    const char *saved[] = { "device_id", "known", "sender_mode", "cycle_us", "group", "auto_switch", "on_wifi" };
     for (size_t i = 0; i < sizeof saved / sizeof *saved; i++) { snprintf(f, sizeof f, "%s/%s", dir, saved[i]); unlink(f); }
     assert(!rmdir(dir));
     printf("test_update %d: ok\n", how);
