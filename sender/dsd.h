@@ -1,4 +1,4 @@
-/* PCM to DSD: a delta-sigma modulator, one channel. SPDX-License-Identifier: MPL-2.0 */
+/* PCM to DSD: a delta-sigma modulator. SPDX-License-Identifier: MPL-2.0 */
 #ifndef BAE_DSD_H
 #define BAE_DSD_H
 
@@ -19,7 +19,8 @@ typedef struct {
 enum { BAE_SDM_STANDARD, BAE_SDM_PRECISION };
 void bae_sdm_init(bae_sdm *m, int kind, double bitrate);
 
-/* One sample in (keep it within +-0.5: SACD's 50% modulation), one bit out: 1 or 0. */
+/* One channel, one sample in (keep it within +-0.5: SACD's 50% modulation), one bit out: 1 or 0.
+ * What bae_sdm_run2 must match bit for bit (tests/test_dsd.c). */
 static inline int bae_sdm_bit(bae_sdm *m, double u)
 {
     double g = m->z[1], v = u + g, y = v >= 0 ? 1.0 : -1.0, e = y - v;
@@ -31,5 +32,9 @@ static inline int bae_sdm_bit(bae_sdm *m, double u)
     }
     return y > 0;
 }
+
+/* Left and right side by side (both of one kind): `frames` interleaved stereo frames, each held within +-1, interpolated in a
+ * straight line from the one before (prev, updated) to k bits, and modulated at 50% for full scale, as SACD does. */
+void bae_sdm_run2(bae_sdm s[2], const float *in, uint32_t frames, uint32_t k, float prev[2], uint8_t *left, uint8_t *right);
 
 #endif
