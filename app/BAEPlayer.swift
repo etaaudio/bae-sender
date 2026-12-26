@@ -18,7 +18,7 @@ extension Color {
             return NSColor(srgbRed: CGFloat(v >> 16 & 255) / 255, green: CGFloat(v >> 8 & 255) / 255, blue: CGFloat(v & 255) / 255, alpha: 1)
         })
     }
-    static let paper = bae(0xf8dfc2, 0x3d2211), card = bae(0xfdf2e5, 0x4e301c), ink = bae(0x16181d, 0xf6eddd), soft = bae(0x55514a, 0xc0b49e)
+    static let paper = bae(0xf8dfc2, 0x3d2211), card = bae(0xfdf2e5, 0x4e301c), well = bae(0xf5e6d2, 0x3a2112), ink = bae(0x16181d, 0xf6eddd), soft = bae(0x55514a, 0xc0b49e)
     static let groove = bae(0xe4cbb0, 0x6d4a31), calm = bae(0x1f5cbc, 0x7db3ff), asked = bae(0x8f5200, 0xf2ab3f)
     static let glow = bae(0xe8a33d, 0xe8a33d), tileBlue = bae(0x3478f6, 0x3478f6), alarm = bae(0xb32b22, 0xff8a7f)
 }
@@ -292,7 +292,84 @@ struct Sheet: ViewModifier {
 
 /// The Mac's glass buttons, where it has them.
 struct GlassButtons: ViewModifier {
-    func body(content: Content) -> some View { if #available(macOS 26, *) { content.buttonStyle(.glass) } else { content } }
+    var prominent = false
+    func body(content: Content) -> some View {
+        if #available(macOS 26, *) {
+            if prominent { content.buttonStyle(.glassProminent).buttonBorderShape(.capsule) } else { content.buttonStyle(.glass).buttonBorderShape(.capsule) }
+        } else if prominent { content.buttonStyle(.borderedProminent) } else { content }
+    }
+}
+
+/// A field to type in: a hollow in the card, ringed while it is typed in.
+struct Field: ViewModifier {
+    @FocusState private var typing: Bool
+    func body(content: Content) -> some View {
+        content.textFieldStyle(.plain).focused($typing).padding(.horizontal, 9).padding(.vertical, 4)
+            .background(Color.well, in: Capsule())
+            .overlay { Capsule().strokeBorder(typing ? Color.calm : Color.groove, lineWidth: typing ? 2 : 1).allowsHitTesting(false) }
+    }
+}
+
+/// A menu of choices: its name at the left, what is chosen on glass at the right.
+struct Choose<T: Hashable>: View {
+    let label: String
+    let groups: [(String, [(T, String)])]   // a heading, or "", and its choices
+    @Binding var selection: T
+    var bare = false   // without its name
+    private var now: String { groups.flatMap(\.1).first { $0.0 == selection }?.1 ?? "" }
+    var body: some View {
+        HStack {
+            if !bare { Text(label); Spacer(minLength: 8) }
+            Menu {
+                Picker(label, selection: $selection) {
+                    ForEach(groups.indices, id: \.self) { g in
+                        if groups[g].0.isEmpty { rows(g) } else { Section(groups[g].0) { rows(g) } }
+                    }
+                }.pickerStyle(.inline).labelsHidden()
+            } label: {
+                HStack(spacing: 6) { Text(now).lineLimit(1); Image(systemName: "chevron.up.chevron.down").font(.system(size: 9, weight: .semibold)).foregroundStyle(Color.soft) }
+                    .padding(.horizontal, 12).padding(.vertical, 5).contentShape(Capsule()).modifier(Glass(shape: Capsule()))
+            }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize(horizontal: !bare, vertical: true).accessibilityLabel(label).accessibilityValue(now)
+        }
+    }
+    private func rows(_ g: Int) -> some View { ForEach(groups[g].1, id: \.0) { Text($0.1).tag($0.0) } }
+}
+
+/// A graph's handle: a glass bead with its colour in the middle. The graph under it takes the mouse.
+struct Bead: View {
+    let color: Color
+    var size: CGFloat = 24, held = false
+    var body: some View {
+        Circle().fill(color).frame(width: size * 0.42, height: size * 0.42).frame(width: size, height: size).modifier(Glass(shape: Circle()))
+            .scaleEffect(held ? 1.2 : 1).animation(.spring(response: 0.25, dampingFraction: 0.7), value: held)
+            .allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+extension GraphicsContext {
+    /// The hollow a graph lies in.
+    func well(_ r: CGRect) { fill(Path(roundedRect: r, cornerRadius: 10, style: .continuous), with: .color(.well)) }
+    /// A curve, with its light under it.
+    func curve(_ p: Path, _ c: Color, _ w: CGFloat = 2.5) {
+        drawLayer { l in
+            l.addFilter(.shadow(color: c.opacity(0.4), radius: 3, y: 1.5))
+            l.stroke(p, with: .color(c), style: StrokeStyle(lineWidth: w, lineCap: .round, lineJoin: .round))
+        }
+    }
+    /// The colour between a curve and `base`, fading towards it from both sides.
+    func shade(_ p: Path, from x0: CGFloat, to x1: CGFloat, base: CGFloat, top: CGFloat, bottom: CGFloat, _ c: Color, _ o: Double = 0.35) {
+        var f = p
+        f.addLine(to: CGPoint(x: x1, y: base)); f.addLine(to: CGPoint(x: x0, y: base)); f.closeSubpath()
+        let mid = (base - top) / (bottom - top)
+        fill(f, with: .linearGradient(Gradient(stops: [.init(color: c.opacity(o), location: 0), .init(color: c.opacity(0.04), location: mid), .init(color: c.opacity(o), location: 1)]),
+                                      startPoint: CGPoint(x: 0, y: top), endPoint: CGPoint(x: 0, y: bottom)))
+    }
+    /// A bar of coloured glass.
+    func bar(_ r: CGRect, _ c: Color) {
+        let p = Path(roundedRect: r, cornerRadius: min(7, r.height / 2), style: .continuous)
+        fill(p, with: .linearGradient(Gradient(colors: [c, c.opacity(0.6)]), startPoint: r.origin, endPoint: CGPoint(x: r.minX, y: r.maxY)))
+        if r.height > 6 { stroke(Path(roundedRect: r.insetBy(dx: 0.5, dy: 0.5), cornerRadius: min(6.5, r.height / 2), style: .continuous), with: .linearGradient(Gradient(colors: [.white.opacity(0.6), .white.opacity(0.05)]), startPoint: r.origin, endPoint: CGPoint(x: r.minX, y: r.maxY))) }
+    }
 }
 
 struct Knob: View {
@@ -314,7 +391,7 @@ struct Knob: View {
                         let n = min(max((v / step).rounded() * step, range.lowerBound), range.upperBound)
                         if n != value { value = n; onChange() }
                     }), format: .number.precision(.fractionLength(0...1)))
-                        .frame(width: 42).multilineTextAlignment(.trailing).accessibilityLabel(label)
+                        .frame(width: 34).multilineTextAlignment(.trailing).modifier(Field()).accessibilityLabel(label)
                     Text(unit).foregroundStyle(Color.soft)
                 } else { Text(format(value)).foregroundStyle(Color.soft).monospacedDigit() }
             }
@@ -330,17 +407,24 @@ struct Pills: View {
     let items: [(String, String)]
     @Binding var selection: String
     let onChange: () -> Void
+    @Namespace private var space
+    @Environment(\.accessibilityReduceMotion) private var still
     var body: some View {
-        FlowRow(spacing: 5) {
-            ForEach(items, id: \.0) { key, title in
-                let on = selection == key
-                Button { selection = key; onChange() } label: {
-                    Text(title).font(.system(size: 12, weight: on ? .semibold : .regular)).foregroundStyle(on ? Color.calm : Color.ink)
-                        .padding(.horizontal, 12).padding(.vertical, 5).contentShape(Capsule())
-                        .background { if on { Capsule().fill(.clear).modifier(Glass(shape: Capsule())) } else { Capsule().fill(Color.groove.opacity(0.6)) } }
-                }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
-            }
-        }.padding(.top, 10)
+        ViewThatFits(in: .horizontal) {   // one trough with a glass knob; loose pills where they need more than a line
+            HStack(spacing: 0) { ForEach(items, id: \.0) { pill($0.0, $0.1, loose: false) } }.padding(3).background(Color.well, in: Capsule())
+            FlowRow(spacing: 5) { ForEach(items, id: \.0) { pill($0.0, $0.1, loose: true) } }
+        }.animation(still ? nil : .spring(response: 0.3, dampingFraction: 0.8), value: selection).padding(.top, 10)
+    }
+    private func pill(_ key: String, _ title: String, loose: Bool) -> some View {
+        let on = selection == key
+        return Button { selection = key; onChange() } label: {
+            Text(title).font(.system(size: 12, weight: on ? .semibold : .regular)).foregroundStyle(on ? Color.calm : Color.ink).fixedSize()
+                .padding(.horizontal, 13).padding(.vertical, 5).contentShape(Capsule())
+                .background {
+                    if on { Capsule().fill(.clear).modifier(Glass(shape: Capsule())).matchedGeometryEffect(id: loose, in: space) }
+                    else if loose { Capsule().fill(Color.groove.opacity(0.5)) }
+                }
+        }.buttonStyle(.plain).accessibilityAddTraits(on ? .isSelected : [])
     }
 }
 
@@ -388,8 +472,8 @@ struct PathCard<Content: View>: View {
             content().padding(.leading, 40).padding(.trailing, 12).padding(.vertical, 10)
                 .frame(maxWidth: .infinity, alignment: .leading)
             Circle().fill(lit ?? Color.card).frame(width: 16, height: 16)
-                .overlay(Circle().stroke(lit ?? Color.groove, lineWidth: 2))
-                .shadow(color: (lit ?? .clear).opacity(0.4), radius: 1.5)
+                .overlay(Circle().strokeBorder(lit == nil ? AnyShapeStyle(Color.soft.opacity(0.5)) : AnyShapeStyle(LinearGradient(colors: [.white.opacity(0.8), .white.opacity(0.1)], startPoint: .top, endPoint: .bottom)), lineWidth: 1.5))
+                .shadow(color: (lit ?? .clear).opacity(0.6), radius: 4, y: 1)
                 .padding(12)
                 .contentShape(Circle())
                 .onTapGesture { tapBubble?() }
@@ -432,22 +516,23 @@ struct NotchGraph: View {
                 Canvas { c, _ in
                     for f in [100.0, 1000, 10000] {   // decades
                         var p = Path(); p.move(to: CGPoint(x: x(f), y: 0)); p.addLine(to: CGPoint(x: x(f), y: h))
-                        c.stroke(p, with: .color(Color.groove), lineWidth: 1)
+                        c.stroke(p, with: .color(Color.groove.opacity(0.6)), lineWidth: 1)
                     }
                     var z = Path(); z.move(to: CGPoint(x: 0, y: y(0))); z.addLine(to: CGPoint(x: w, y: y(0)))
-                    c.stroke(z, with: .color(Color.groove), lineWidth: 1)
+                    c.stroke(z, with: .color(Color.soft.opacity(0.4)), lineWidth: 1)
                     var curve = Path()
                     for i in 0...240 {
                         let f = Self.lo * pow(Self.hi / Self.lo, Double(i) / 240)
                         let pt = CGPoint(x: x(f), y: y(Self.gain(f, hz, db, q)))
                         if i == 0 { curve.move(to: pt) } else { curve.addLine(to: pt) }
                     }
-                    c.stroke(curve, with: .color(Color.calm), lineWidth: 2)
+                    c.shade(curve, from: 0, to: w, base: y(0), top: 0, bottom: h, .calm)
+                    c.curve(curve, .calm)
                 }
                 ForEach([(100.0, "100"), (1000, "1k"), (10000, "10k")], id: \.0) { f, t in
                     Text(t).font(.system(size: 10)).foregroundStyle(Color.soft).position(x: x(f), y: h - 7)
                 }
-                Circle().fill(Color.calm).frame(width: 14, height: 14).position(x: x(hz), y: y(db))
+                Bead(color: .calm).position(x: x(hz), y: y(db))
             }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0).onChanged { v in
@@ -459,7 +544,8 @@ struct NotchGraph: View {
             .onScrollWheel { d in q = Self.wheelQ(q, d); onChange() }
         }
         .frame(height: 150)
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.groove))
+        .background(Color.well, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 }
 
@@ -489,8 +575,8 @@ extension View {
     func onScrollWheel(_ action: @escaping (Double) -> Void) -> some View { modifier(ScrollWheelModifier(action: action)) }
 }
 
-/// popup.js drawBeef: 5 Hz-1 kHz, -15..+15 dB, the three presets as curves (click to pick), your
-/// own dashed, a point to drag, and lenses on the axes to drag (frequency below, amount at left).
+/// popup.js drawBeef: 5 Hz-1 kHz, -15..+15 dB, the three presets as thin curves (click to pick),
+/// yours in colour, a bead to drag, and lenses on the axes to drag (frequency below, amount at left).
 struct ShelfGraph: View {
     @Binding var hz: Double
     @Binding var db: Double
@@ -515,22 +601,23 @@ struct ShelfGraph: View {
 
     var body: some View {
         GeometryReader { geo in
-            let k = geo.size.width / 302
+            let k = geo.size.width / 302, x = Self.gx(hz), y = Self.gy(db)
+            ZStack(alignment: .topLeading) {
             Canvas { ctx, _ in
                 ctx.scaleBy(x: k, y: k)
-                let x = Self.gx(hz), y = Self.gy(db)
                 func line(_ a: CGPoint, _ b: CGPoint, _ c: Color, _ w: CGFloat = 1, dash: [CGFloat] = [], opacity: Double = 1) {
                     var p = Path(); p.move(to: a); p.addLine(to: b)
                     ctx.stroke(p, with: .color(c.opacity(opacity)), style: StrokeStyle(lineWidth: w, dash: dash))
                 }
                 func label(_ t: String, _ at: CGPoint, _ o: Double) { ctx.draw(Text(t).font(.system(size: 12)).foregroundColor(.soft.opacity(o)), at: at) }
                 let fade = { (d: Double, near: Double, far: Double) in d < near ? 0 : min(1, d / far) }
+                ctx.well(CGRect(x: Self.x0, y: Self.yt, width: Self.x1 - Self.x0, height: Self.yb - Self.yt))
                 for f in [10.0, 20, 40, 100, 200, 500, 1000] {
-                    line(CGPoint(x: Self.gx(f), y: Self.yt), CGPoint(x: Self.gx(f), y: Self.yb), .groove)
+                    if f > 50, f < 1000 { line(CGPoint(x: Self.gx(f), y: Self.yt), CGPoint(x: Self.gx(f), y: Self.yb), .groove, 0.7, opacity: 0.6) }
                     label(f >= 1000 ? "1k" : "\(Int(f))", CGPoint(x: Self.gx(f), y: Self.ly), fade(abs(Self.gx(f) - x), 30, 60))
                 }
                 for d in [-12.0, -6, 0, 6, 12] {
-                    line(CGPoint(x: Self.x0, y: Self.gy(d)), CGPoint(x: Self.x1, y: Self.gy(d)), d == 0 ? .soft : .groove, opacity: d == 0 ? 0.5 : 1)
+                    line(CGPoint(x: Self.x0, y: Self.gy(d)), CGPoint(x: Self.x1, y: Self.gy(d)), d == 0 ? .soft : .groove, 0.7, opacity: d == 0 ? 0.5 : 0.6)
                     label(d == 0 ? "0" : String(format: "%+.0f", d).replacingOccurrences(of: "-", with: "\u{2212}"), CGPoint(x: Self.lx, y: Self.gy(d)), fade(abs(Self.gy(d) - y), 22, 46))
                 }
                 if hz > 100 { line(CGPoint(x: Self.gx(100), y: Self.yb), CGPoint(x: Self.gx(500), y: Self.yb), .alarm, 2, opacity: 0.5) }
@@ -542,25 +629,16 @@ struct ShelfGraph: View {
                     }
                     return p
                 }
-                let lit = on && !custom ? hz : 0
-                for p in Self.presets.filter({ $0 != lit }) + Self.presets.filter({ $0 == lit }) {
-                    ctx.stroke(curve(p, 12), with: .color(p == lit ? accent : Color.soft.opacity(0.55)), lineWidth: p == lit ? 2.5 : 1.5)
-                }
-                if custom { ctx.stroke(curve(hz, db), with: .color(accent), style: StrokeStyle(lineWidth: 2.5, dash: [4, 3])) }
-                line(CGPoint(x: x, y: y), CGPoint(x: x, y: Self.ly - 17), accent, dash: [2, 3], opacity: 0.6)
-                line(CGPoint(x: Self.lx + 18, y: y), CGPoint(x: x, y: y), accent, dash: [2, 3], opacity: 0.6)
-                let r = drag == "dot" ? 7.0 : 5.5
-                ctx.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r)), with: .color(accent))
-                ctx.stroke(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r)), with: .color(.card), lineWidth: 2)
-                func lens(_ c: CGPoint, _ v: String, _ unit: String, _ active: Bool) {
-                    ctx.fill(Path(ellipseIn: CGRect(x: c.x - 17, y: c.y - 17, width: 34, height: 34)), with: .color(.card))
-                    ctx.stroke(Path(ellipseIn: CGRect(x: c.x - 17, y: c.y - 17, width: 34, height: 34)), with: .color(accent), lineWidth: active ? 2.5 : 1.5)
-                    ctx.stroke(Path(ellipseIn: CGRect(x: c.x - 14, y: c.y - 14, width: 28, height: 28)), with: .color(.groove), lineWidth: 1)
-                    ctx.draw(Text(v).font(.system(size: 14, weight: .semibold)).foregroundColor(accent), at: CGPoint(x: c.x, y: c.y - 2))
-                    ctx.draw(Text(unit).font(.system(size: 8)).foregroundColor(.soft), at: CGPoint(x: c.x, y: c.y + 9))
-                }
-                lens(CGPoint(x: x, y: Self.ly), "\(Int(hz))", "Hz", drag == "hz")
-                lens(CGPoint(x: Self.lx, y: y), db == 0 ? "0" : String(format: "%+.0f", db).replacingOccurrences(of: "-", with: "\u{2212}"), "dB", drag == "db")
+                for p in Self.presets where custom || p != hz { ctx.stroke(curve(p, 12), with: .color(.soft.opacity(0.3)), lineWidth: 1.2) }
+                let own = curve(hz, db)
+                ctx.shade(own, from: Self.x0, to: Self.x1, base: Self.gy(0), top: Self.yt, bottom: Self.yb, accent)
+                ctx.curve(own, accent)
+                line(CGPoint(x: x, y: y), CGPoint(x: x, y: Self.ly - 17), accent, opacity: 0.35)
+                line(CGPoint(x: Self.lx + 17, y: y), CGPoint(x: x, y: y), accent, opacity: 0.35)
+            }
+            Bead(color: accent, size: 15 * k, held: drag == "dot").position(x: x * k, y: y * k)
+            lens("\(Int(hz))", "Hz", k, drag == "hz").position(x: x * k, y: Self.ly * k)
+            lens(db == 0 ? "0" : String(format: "%+.0f", db).replacingOccurrences(of: "-", with: "\u{2212}"), "dB", k, drag == "db").position(x: Self.lx * k, y: y * k)
             }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
@@ -593,6 +671,15 @@ struct ShelfGraph: View {
         .accessibilityAdjustableAction { dir in set(hz, db + (dir == .increment ? 1 : -1)) }
     }
 
+    /// A value on its axis, under a glass lens: drag it.
+    private func lens(_ v: String, _ unit: String, _ k: CGFloat, _ held: Bool) -> some View {
+        VStack(spacing: -k) {
+            Text(v).font(.system(size: 13 * k, weight: .semibold)).foregroundStyle(accent)
+            Text(unit).font(.system(size: 7.5 * k)).foregroundStyle(Color.soft)
+        }.frame(width: 34 * k, height: 34 * k).modifier(Glass(shape: Circle()))
+            .scaleEffect(held ? 1.1 : 1).animation(.spring(response: 0.25, dampingFraction: 0.7), value: held).allowsHitTesting(false)
+    }
+
     private func set(_ h: Double, _ d: Double) {
         let nh = min(500, max(5, h.rounded())), nd = min(12, max(-12, d.rounded()))
         guard nh != hz || nd != db else { return }
@@ -609,10 +696,10 @@ struct ResistorDrawing: View {
     let res: Double, src: Double, on: Bool
     var body: some View {
         GeometryReader { geo in
-            let k = geo.size.width / 300
+            let k = geo.size.width / 300, r = res, o = src, db = -20 * log10(1 + pow(10, r - o))
+            ZStack(alignment: .topLeading) {
             Canvas { ctx, _ in
                 ctx.scaleBy(x: k, y: k)
-                let r = res, o = src, db = -20 * log10(1 + pow(10, r - o))
                 let blue: Color = on ? .calm : .soft
                 func text(_ t: String, _ x: Double, _ y: Double, size: CGFloat = 10, color: Color = .soft, weight: Font.Weight = .regular, anchor: UnitPoint = .leading) {
                     ctx.draw(Text(t).font(.system(size: size, weight: weight)).foregroundColor(color), at: CGPoint(x: x, y: y), anchor: anchor)
@@ -627,7 +714,7 @@ struct ResistorDrawing: View {
                 text("L", xl - 6, y1, anchor: .trailing); text("R", xl - 6, y2, anchor: .trailing)
                 for y in [y1, y2] {
                     line(xl, y, xr, y, .ink, 1.5, opacity: 0.6)
-                    let box = Path(roundedRect: CGRect(x: xl, y: y - 5, width: 22, height: 10), cornerRadius: 2)
+                    let box = Path(roundedRect: CGRect(x: xl, y: y - 5, width: 22, height: 10), cornerRadius: 5)
                     ctx.fill(box, with: .color(.card)); ctx.stroke(box, with: .color(.soft))
                 }
                 text(ohms[Int(o)] ?? "", xl + 11, y1 - 11, size: 8, anchor: .center)
@@ -644,21 +731,23 @@ struct ResistorDrawing: View {
                 // Level against the resistor for this source: 1 Ω to 1 MΩ, 0 to -140 dB.
                 let gx0 = 26.0, gx1 = 296.0, gy0 = 104.0, gy1 = 176.0
                 let X = { (v: Double) in gx0 + v / 6 * (gx1 - gx0) }, Y = { (d: Double) in gy0 + min(1, -d / 140) * (gy1 - gy0) }
+                ctx.well(CGRect(x: gx0, y: gy0, width: gx1 - gx0, height: gy1 - gy0))
                 for d in [0.0, -40, -80, -120] {
-                    line(gx0, Y(d), gx1, Y(d), .groove)
+                    if d < 0 { line(gx0, Y(d), gx1, Y(d), .groove, 0.7, opacity: 0.6) }
                     text(d == 0 ? "0" : "\u{2212}\(Int(-d))", gx0 - 4, Y(d), size: 8, anchor: .trailing)
                 }
                 for v in [0, 2, 4, 6] { text(ohms[v] ?? "", X(Double(v)), gy1 + 9, size: 8, anchor: v == 6 ? .trailing : .center) }
-                ctx.fill(Path(CGRect(x: gx0, y: Y(0), width: gx1 - gx0, height: Y(-12) - Y(0))), with: .color(blue.opacity(0.12)))
+                ctx.fill(Path(roundedRect: CGRect(x: gx0, y: Y(0), width: gx1 - gx0, height: Y(-12) - Y(0)), cornerRadius: 3), with: .color(blue.opacity(0.12)))
                 text("crossfeed range", gx1 - 2, Y(-6), size: 8, color: blue, anchor: .trailing)
                 var c = Path()
                 for i in 0...60 {
                     let pt = CGPoint(x: X(Double(i) / 10), y: Y(-20 * log10(1 + pow(10, Double(i) / 10 - o))))
                     i == 0 ? c.move(to: pt) : c.addLine(to: pt)
                 }
-                ctx.stroke(c, with: .color(blue), lineWidth: 2)
-                line(X(r), gy0, X(r), gy1, blue, dash: [2, 3], opacity: 0.6)
-                ctx.fill(Path(ellipseIn: CGRect(x: X(r) - 4.5, y: Y(db) - 4.5, width: 9, height: 9)), with: .color(blue))
+                ctx.curve(c, blue, 2)
+                line(X(r), gy0, X(r), gy1, blue, opacity: 0.35)
+            }
+            Bead(color: on ? .calm : .soft, size: 13 * k).position(x: (26 + r / 6 * 270) * k, y: (104 + min(1, -db / 140) * 72) * k)   // X(r), Y(db)
             }
         }
         .aspectRatio(300.0 / 190.0, contentMode: .fit)
@@ -690,8 +779,10 @@ struct CrossoverGraph: View {
         GeometryReader { geo in
             let w = geo.size.width
             let x = { (hz: Double) in log10(hz / 20) / 3 * w }, y = { (db: Double) in (6 - min(6, max(-30, db))) / 36 * Self.h }
+            ZStack(alignment: .topLeading) {
             Canvas { ctx, _ in
-                func line(_ a: CGPoint, _ b: CGPoint) { var p = Path(); p.move(to: a); p.addLine(to: b); ctx.stroke(p, with: .color(.groove)) }
+                func line(_ a: CGPoint, _ b: CGPoint) { var p = Path(); p.move(to: a); p.addLine(to: b); ctx.stroke(p, with: .color(.groove.opacity(0.6))) }
+                ctx.well(CGRect(x: 0, y: 0, width: w, height: Self.h))
                 for hz in [100.0, 1000, 10000] {
                     line(CGPoint(x: x(hz), y: 0), CGPoint(x: x(hz), y: Self.h))
                     ctx.draw(Text(hzText(hz)).font(.system(size: 10)).foregroundColor(.soft), at: CGPoint(x: x(hz), y: Self.h + 9))
@@ -702,15 +793,13 @@ struct CrossoverGraph: View {
                     let off = m.bands[b].shape == "off", c = Color.bae(satColours[b][2], satColours[b][2])
                     var top = Path()
                     for (i, p) in at.enumerated() { let q = CGPoint(x: p.0, y: y(p.1[b])); i == 0 ? top.move(to: q) : top.addLine(to: q) }
-                    var fill = top
-                    fill.addLine(to: CGPoint(x: w, y: Self.h)); fill.addLine(to: CGPoint(x: 0, y: Self.h)); fill.closeSubpath()
-                    ctx.fill(fill, with: .color(c.opacity(off ? 0.06 : 0.22)))
-                    ctx.stroke(top, with: .color(c.opacity(off ? 0.45 : 1)), style: StrokeStyle(lineWidth: 1.5, dash: off ? [3, 3] : []))
+                    var plot = ctx
+                    plot.clip(to: Path(roundedRect: CGRect(x: 0, y: 0, width: w, height: Self.h), cornerRadius: 10, style: .continuous))
+                    plot.shade(top, from: 0, to: w, base: Self.h, top: 0, bottom: Self.h, c, off ? 0.1 : 0.45)
+                    if off { plot.stroke(top, with: .color(c.opacity(0.45)), style: StrokeStyle(lineWidth: 1.5, dash: [3, 3])) } else { plot.curve(top, c, 2) }
                 }
-                for hz in m.xo {
-                    let o = Path(ellipseIn: CGRect(x: x(hz) - 6, y: y(-3) - 6, width: 12, height: 12))
-                    ctx.fill(o, with: .color(.card)); ctx.stroke(o, with: .color(.calm), lineWidth: 2)
-                }
+            }
+            ForEach(0..<2, id: \.self) { Bead(color: .calm, size: 22, held: drag == $0).position(x: x(m.xo[$0]), y: y(-3)) }
             }
             .contentShape(Rectangle())
             .gesture(DragGesture(minimumDistance: 0)
@@ -731,16 +820,17 @@ struct HarmonicBars: View {
         Canvas { ctx, size in
             let left: CGFloat = 50, h = size.height - 30, top: CGFloat = 14
             func lg(_ v: Double) -> CGFloat { CGFloat(max(0, (log10(max(v, 0.001)) + 3) / 5)) }
+            ctx.well(CGRect(x: left, y: top, width: size.width - left, height: h))
             for t in [100.0, 10, 1, 0.1, 0.01, 0.001] {
                 let yy = top + h - lg(t) * h
                 var p = Path(); p.move(to: CGPoint(x: left, y: yy)); p.addLine(to: CGPoint(x: size.width, y: yy))
-                ctx.stroke(p, with: .color(.groove))
+                if t < 100, t > 0.001 { ctx.stroke(p, with: .color(.groove.opacity(0.6))) }
                 ctx.draw(Text("\(t.formatted())%").font(.system(size: 10)).foregroundColor(.soft), at: CGPoint(x: left - 22, y: yy))
             }
             let bw = (size.width - left - 20) / 5
             for (i, v) in values.enumerated() {
                 let bh = lg(Double(v)) * h, xx = left + 12 + CGFloat(i) * bw
-                ctx.fill(Path(roundedRect: CGRect(x: xx, y: top + h - bh, width: bw - 14, height: bh), cornerRadius: 3), with: .color(i % 2 == 0 ? .calm : .asked))
+                ctx.bar(CGRect(x: xx, y: top + h - bh, width: bw - 14, height: bh), i % 2 == 0 ? .calm : .glow)
                 ctx.draw(Text(v < 0.1 ? String(format: "%.3f%%", v) : String(format: "%.2f%%", v)).font(.system(size: 10, weight: .medium)).foregroundColor(.ink),
                          at: CGPoint(x: xx + (bw - 14) / 2, y: top + h - bh - 8))
                 ctx.draw(Text(["2nd", "3rd", "4th", "5th", "6th"][i]).font(.system(size: 10)).foregroundColor(.soft), at: CGPoint(x: xx + (bw - 14) / 2, y: top + h + 12))
@@ -777,14 +867,15 @@ struct Stage: View {
                     for i in 0...24 { let pan = -1 + Double(i) / 12; let pt = CGPoint(x: cx + pan * hw(0), y: yAt(front + 7, pan, 0)); i == 0 ? p.move(to: pt) : p.addLine(to: pt) }
                     for i in 0...24 { let pan = 1 - Double(i) / 12; p.addLine(to: CGPoint(x: cx + pan * hw(1), y: yAt(back, pan, 1))) }
                     p.closeSubpath()
-                    ctx.fill(p, with: .color(blue.opacity(0.1 * e)))
-                    ctx.stroke(p, with: .color(blue.opacity(0.35 * e)), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
+                    ctx.fill(p, with: .linearGradient(Gradient(colors: [blue.opacity(0.06 * e), blue.opacity(0.28 * e)]), startPoint: CGPoint(x: 0, y: back - bow), endPoint: CGPoint(x: 0, y: front)))
+                    ctx.stroke(p, with: .linearGradient(Gradient(colors: [.white.opacity(0.7 * e), blue.opacity(0.3 * e)]), startPoint: CGPoint(x: 0, y: back - bow), endPoint: CGPoint(x: 0, y: front)), lineWidth: 1)
                 }
                 let sx = half * (1 - m) * (0.3 + 0.7 * e), sp = sx / max(1, hw(0))
                 for side in [-1.0, 1] {
                     let x = cx + side * sx, y = yAt(front, sp, 0) + (1 - e) * 14
-                    ctx.stroke(Path(roundedRect: CGRect(x: x - sq / 2, y: y - sq / 2, width: sq, height: sq), cornerRadius: 4),
-                               with: .color(line.opacity(0.85)), style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                    let box = Path(roundedRect: CGRect(x: x - sq / 2, y: y - sq / 2, width: sq, height: sq), cornerRadius: 6, style: .continuous)
+                    ctx.fill(box, with: .color(line.opacity(0.25)))
+                    ctx.stroke(box, with: .linearGradient(Gradient(colors: [.white.opacity(0.8), line]), startPoint: CGPoint(x: x, y: y - sq / 2), endPoint: CGPoint(x: x, y: y + sq / 2)), lineWidth: 1.2)
                     if side > 0 && !mono {
                         ctx.draw(Text("\(Int(angle.rounded()))°").font(.system(size: 10)).foregroundColor(.soft), at: CGPoint(x: x + sq / 2 + 4, y: y), anchor: .leading)
                     }
@@ -793,7 +884,8 @@ struct Stage: View {
                     let (pan, dd) = dot, p = pan * 0.92
                     let xo = cx + p * hw(dd), yo = yAt(front - 2 - dd * (depth - 8), p, dd), xi = cx + pan * 20, yi = front + 16 - dd * 6
                     let rr = (3 + Double(i % 3)) * (0.6 + 0.4 * e), x = xi + (xo - xi) * e, y = yi + (yo - yi) * e
-                    ctx.fill(Path(ellipseIn: CGRect(x: x - rr, y: y - rr, width: 2 * rr, height: 2 * rr)), with: .color(blue.opacity(0.45 + Double(i % 4) * 0.12)))
+                    ctx.fill(Path(ellipseIn: CGRect(x: x - rr, y: y - rr, width: 2 * rr, height: 2 * rr)),
+                             with: .radialGradient(Gradient(colors: [.white.opacity(0.75), blue.opacity(0.5 + Double(i % 4) * 0.12)]), center: CGPoint(x: x - rr * 0.35, y: y - rr * 0.4), startRadius: 0, endRadius: rr * 1.1))
                 }
                 let width = e < 0.05 ? "Between your ears" : mono ? "Centre" : "±\(Int(angle.rounded()))°"
                 let stage = !on ? "off" : e < 0.05 ? "inside your head" : mono ? "one source, full depth" : e < 0.6 ? "opening up" : "wide and deep"
@@ -845,6 +937,10 @@ struct PlayerView: View {
         .safeAreaInset(edge: .bottom) { toneBar.padding(.horizontal, 16).padding(.bottom, 16) }
         .frame(maxWidth: 720).frame(maxWidth: .infinity)
         .padding(.trailing, panel ? 378 : 0).animation(still ? nil : .easeOut(duration: 0.3), value: panel)   // unlike ETA Player's songs, the controls stay clear of the receiver
+        .overlay(alignment: .top) {   // what scrolls up fades out behind the window's buttons
+            LinearGradient(stops: [.init(color: .paper, location: 0.55), .init(color: .paper.opacity(0), location: 1)], startPoint: .top, endPoint: .bottom)
+                .frame(height: 60).padding(.top, -52).allowsHitTesting(false).accessibilityHidden(true)
+        }
         .overlay(alignment: .topTrailing) { if !folded { receiver } }
         .overlay(alignment: .topTrailing) {   // what the icons stand for, below the bar
             if over, !panel { EtaPanel(p: engine, tag: true).padding(.top, 6).padding(.trailing, 8).allowsHitTesting(false).transition(.opacity) }
@@ -960,7 +1056,7 @@ struct PlayerView: View {
             if parts.state != .notInApplications && parts.state != .newerInstalled {
                 HStack(spacing: 10) {
                     Button(parts.state == .outdated ? "Update" : parts.state == .ok ? "Repair" : "Install") { parts.install() }
-                        .buttonStyle(.borderedProminent).tint(.glow).disabled(parts.busy)
+                        .modifier(GlassButtons(prominent: true)).tint(.asked).disabled(parts.busy)
                     if parts.busy { ProgressView().controlSize(.small) }
                 }.padding(.top, 2)
             }
@@ -1033,27 +1129,13 @@ struct PlayerView: View {
                         if m.gain > 0 && m.guardMode == 0 {
                             Text("Above 0 dB with the peak guard off, it will clip.").font(.system(size: 12)).foregroundStyle(Color.asked).padding(.top, 4)
                         }
-                        Picker("Peak guard", selection: Binding(get: { m.guardMode }, set: { m.guardMode = $0; m.changed() })) {
-                            Text("Intelligent (peak limiter)").tag(1); Text("Gain limit").tag(2); Text("Off").tag(0)
-                        }.padding(.top, 10)
+                        Choose(label: "Peak guard", groups: [("", [(1, "Intelligent (peak limiter)"), (2, "Gain limit"), (0, "Off")])],
+                               selection: Binding(get: { m.guardMode }, set: { m.guardMode = $0; m.changed() })).padding(.top, 10)
                         Text(["Off: B-Mode, Harmonics and the Saturator can clip.", "Holds peaks at −0.3 dBFS as they come, like a mastering limiter.",
                               "Processes nothing: Gain never goes above 0 dB, and B-Mode makes 2 dB more room. Harmonics and the Saturator can still clip."][m.guardMode])
                             .foregroundStyle(Color.soft).padding(.top, 6)
-                        Picker("Output rate", selection: $engine.outTarget) {
-                            Text("Same as source").tag(0)
-                            Text(engine.dacRates.last.map { "Highest the DAC takes (\(khz(Float64($0))))" } ?? "Highest the DAC takes").tag(1)
-                            ForEach(Array(Set(engine.dacRates + (engine.outTarget > 1000 ? [engine.outTarget] : []))).sorted(), id: \.self) { r in
-                                Text(khz(Float64(r))).tag(r)
-                            }
-                            ForEach(0..<engine.dsdHow.count, id: \.self) { i in
-                                let n = 64 << i, how = engine.dsdHow[i]
-                                Text("DSD\(n)" + (how == 1 ? "" : how == 2 ? " (DoP)" : " (not with this DAC and DSD setting)")).tag(n)
-                            }
-                        }.padding(.top, 10)
-                        Picker("Processing rate", selection: $engine.processing) {
-                            Text("Same as output").tag(1)
-                            Text("2× source").tag(2); Text("4× source").tag(4); Text("8× source").tag(8); Text("16× source").tag(16)
-                        }.padding(.top, 10)
+                        Choose(label: "Output rate", groups: [("", outputRates)], selection: $engine.outTarget).padding(.top, 10)
+                        Choose(label: "Processing rate", groups: [("", [(1, "Same as output"), (2, "2× source"), (4, "4× source"), (8, "8× source"), (16, "16× source")])], selection: $engine.processing).padding(.top, 10)
                         Text("Aliasing is kept down automatically at any rate.").font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
                         if (engine.outTarget != 0 || engine.processing > 1) && engine.rate > 0 {
                             Text(outRateNote).font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
@@ -1065,10 +1147,7 @@ struct PlayerView: View {
                             }.font(.system(size: 12)).padding(.top, 6)
                         }
                         Group {
-                            Picker("Upsampling filter", selection: $engine.filter) {
-                                Text("Linear phase").tag(0); Text("Long linear phase").tag(1); Text("Minimum phase").tag(2)
-                                Text("Sinc").tag(4)
-                            }.padding(.top, 10)
+                            Choose(label: "Upsampling filter", groups: [("", [(0, "Linear phase"), (1, "Long linear phase"), (2, "Minimum phase"), (4, "Sinc")])], selection: $engine.filter).padding(.top, 10)
                             Text([0: "Even ringing before and after sharp sounds; flat to 20 kHz.",
                                   1: "Steeper and longer: keeps more of the top octave, cleaner above it.",
                                   2: "No ringing before sharp sounds; all of it after, as in analogue filters.",
@@ -1076,9 +1155,7 @@ struct PlayerView: View {
                                 .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
                         }.unused(engine.outTarget == 0 && engine.processing <= 1, "Used when the output or processing rate is above your music's.")
                         Group {
-                            Picker("DSD modulator", selection: $engine.modulator) {
-                                Text("Standard (5th order)").tag(0); Text("Precision (7th order)").tag(1)
-                            }.padding(.top, 10)
+                            Choose(label: "DSD modulator", groups: [("", [(0, "Standard (5th order)"), (1, "Precision (7th order)")])], selection: $engine.modulator).padding(.top, 10)
                             Text(engine.modulator == 0 ? "Noise pushed above the audio band from 0 Hz up."
                                                        : "Lower noise near 20 kHz: about 18 dB at DSD64; little difference from DSD256 up.")
                                 .font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
@@ -1087,6 +1164,13 @@ struct PlayerView: View {
                 }
             }
         }
+    }
+
+    private var outputRates: [(Int, String)] {
+        let own = engine.outTarget > 1000 && !engine.dsdHow.indices.contains { 64 << $0 == engine.outTarget } ? [engine.outTarget] : []
+        return [(0, "Same as source"), (1, engine.dacRates.last.map { "Highest the DAC takes (\(khz(Float64($0))))" } ?? "Highest the DAC takes")]
+            + Set(engine.dacRates + own).sorted().map { ($0, khz(Float64($0))) }
+            + engine.dsdHow.enumerated().map { i, how in (64 << i, "DSD\(64 << i)" + (how == 1 ? "" : how == 2 ? " (DoP)" : " (not with this DAC and DSD setting)")) }
     }
 
     private var stateText: String {
@@ -1250,17 +1334,17 @@ struct PlayerView: View {
                     Text("Frequency")
                     TextField("", value: Binding(get: { m.nHz }, set: { m.nHz = min(max(($0).rounded(), 10), 40000); m.changed() }),
                               format: .number.precision(.fractionLength(0)))
-                        .frame(width: 70).multilineTextAlignment(.trailing)
+                        .frame(width: 48).multilineTextAlignment(.trailing).modifier(Field())
                     Text("Hz").foregroundStyle(Color.soft)
                 }
                 Spacer()
                 HStack(spacing: 6) {
                     Text("Q")
-                    Button("‹") { m.nQ = NotchGraph.stepQ(m.nQ, -1); m.changed() }.buttonStyle(.plain)
+                    Button("‹") { m.nQ = NotchGraph.stepQ(m.nQ, -1); m.changed() }.controlSize(.small).accessibilityLabel("Lower Q")
                     TextField("", value: Binding(get: { m.nQ }, set: { m.nQ = min(max(($0 * 10).rounded() / 10, 0.1), 20); m.changed() }),
                               format: .number.precision(.fractionLength(1)))
-                        .frame(width: 46).multilineTextAlignment(.center)
-                    Button("›") { m.nQ = NotchGraph.stepQ(m.nQ, 1); m.changed() }.buttonStyle(.plain)
+                        .frame(width: 30).multilineTextAlignment(.center).modifier(Field())
+                    Button("›") { m.nQ = NotchGraph.stepQ(m.nQ, 1); m.changed() }.controlSize(.small).accessibilityLabel("Higher Q")
                 }
                 .onScrollWheel { d in m.nQ = NotchGraph.wheelQ(m.nQ, d); m.changed() }
                 .help("Type a Q, use ‹ ›, or scroll over it")
@@ -1281,10 +1365,7 @@ struct PlayerView: View {
             VStack(alignment: .leading, spacing: 0) {
                 effectHeader("Harmonics", modelName + (m.drive > 0 ? " · drive +\(m.drive.formatted()) dB" : ""), m.harmOn, open: $harmOpen)
                 if harmOpen { VStack(alignment: .leading, spacing: 0) {
-                    Picker("Model", selection: Binding(get: { m.model }, set: { m.pickModel($0) })) {
-                        Section("Tubes") { ForEach(tubes, id: \.0) { Text($0.1).tag($0.0) } }
-                        Section("Other") { ForEach(others, id: \.0) { Text($0.1).tag($0.0) } }
-                    }.padding(.top, 10)
+                    Choose(label: "Model", groups: [("Tubes", tubes), ("Other", others)], selection: Binding(get: { m.model }, set: { m.pickModel($0) })).padding(.top, 10)
                     Knob(label: "Drive", value: $m.drive, range: 0...12, step: 0.5, format: { "\($0.formatted()) dB" }, unit: "dB", onChange: m.changed)
                     Knob(label: "Mix", value: $m.mix, range: 0...100, step: 1, format: { "\(Int($0))%" }, onChange: m.changed)
                     HarmonicBars(values: m.harmonics)
@@ -1321,15 +1402,11 @@ struct PlayerView: View {
         return VStack(alignment: .leading, spacing: 4) {
             Text(["Bass", "Mid", "Treble"][b]).fontWeight(.semibold)
             Text(["below \(hzText(m.xo[0]))", "\(hzText(m.xo[0])) to \(hzText(m.xo[1]))", "above \(hzText(m.xo[1]))"][b]).font(.system(size: 10.5)).foregroundStyle(Color.soft).lineLimit(1)
-            Picker("Shape", selection: Binding(get: { m.bands[b].shape }, set: { m.bands[b].shape = $0; m.changed() })) {
-                Text("Off").tag("off")
-                Section("Saturators") { ForEach(sats, id: \.0) { Text($0.1).tag($0.0) } }
-                Section("Tubes") { ForEach(tubes, id: \.0) { Text($0.1).tag($0.0) } }
-                Section("Other") { ForEach(others, id: \.0) { Text($0.1).tag($0.0) } }
-            }.labelsHidden()
+            Choose(label: "Shape", groups: [("", [("off", "Off")]), ("Saturators", sats), ("Tubes", tubes), ("Other", others)],
+                   selection: Binding(get: { m.bands[b].shape }, set: { m.bands[b].shape = $0; m.changed() }), bare: true)
             HStack(alignment: .bottom, spacing: 3) {   // 2nd to 6th, 0.001% to 100%
                 ForEach(0..<5, id: \.self) { i in
-                    RoundedRectangle(cornerRadius: 2).fill(Color.bae(satColours[b][i], satColours[b][i]).opacity(off ? 0.3 : 1))
+                    RoundedRectangle(cornerRadius: 4, style: .continuous).fill(Color.bae(satColours[b][i], satColours[b][i]).gradient.opacity(off ? 0.3 : 1))
                         .frame(height: max(1, 36 * min(1, (log10(max(Double(h.count > i ? h[i] : 0), 0.001)) + 3) / 5)))
                 }
             }.frame(height: 36, alignment: .bottom).accessibilityHidden(true)
@@ -1339,8 +1416,8 @@ struct PlayerView: View {
                 Knob(label: "Mix", value: $m.bands[b].mix, range: 0...100, step: 1, format: { "\($0)" }, unit: "%", onChange: m.changed)
             }.disabled(off).opacity(off ? 0.45 : 1).controlSize(.small)
         }
-        .padding(8).frame(maxWidth: .infinity, alignment: .leading)
-        .overlay(RoundedRectangle(cornerRadius: 8).stroke(Color.groove))
+        .padding(10).frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.well, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
     private var crossfeedCard: some View {
@@ -1397,12 +1474,8 @@ struct PlayerView: View {
                         Knob(label: "Output trim", value: $m.conv.trim, range: -24...12, step: 0.5, format: { "\($0.formatted()) dB" }, onChange: m.changed)
                         Knob(label: "Wet delay", value: $m.conv.delay, range: 0...50, step: 1, format: { "\(Int($0)) ms" }, onChange: m.changed)
                         Knob(label: "Length", value: $m.conv.length, range: 10...100, step: 1, format: { "\(Int($0))%" }, onChange: m.changed)
-                        Picker("Channels", selection: Binding(get: { m.conv.channels }, set: { m.conv.channels = $0; m.changed() })) {
-                            Text("As in the file").tag(0)
-                            Text("Left channel to both").tag(1)
-                            Text("Right channel to both").tag(2)
-                            Text("Swap left and right").tag(3)
-                        }.fixedSize().padding(.top, 10)
+                        Choose(label: "Channels", groups: [("", [(0, "As in the file"), (1, "Left channel to both"), (2, "Right channel to both"), (3, "Swap left and right")])],
+                               selection: Binding(get: { m.conv.channels }, set: { m.conv.channels = $0; m.changed() })).padding(.top, 10)
                         HStack { Text("Normalize"); Spacer(); Toggle("Normalize", isOn: Binding(get: { m.conv.norm }, set: { m.conv.norm = $0; m.changed() })).labelsHidden().toggleStyle(.switch) }.padding(.top, 10)
                         Text(m.conv.norm ? "A level that suits reverbs, as in BAE for Chrome. A correction file comes out very quiet: turn this off for one."
                              : "As loud as the file makes it, 12 dB louder than the music at most.").font(.system(size: 12)).foregroundStyle(Color.soft).padding(.top, 4)
@@ -1453,11 +1526,11 @@ struct PlayerView: View {
     private var presets: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
-                TextField("Name this sound", text: $presetName).textFieldStyle(.roundedBorder)
+                TextField("Name this sound", text: $presetName).modifier(Field())
                 Button("Save") { m.savePreset(presetName) }
             }.padding(.top, 8)
             HStack {
-                TextField("Paste a BAE preset link", text: $pasted).textFieldStyle(.roundedBorder)
+                TextField("Paste a BAE preset link", text: $pasted).modifier(Field())
                 Button("Apply") {
                     if pasted.trimmingCharacters(in: .whitespaces).isEmpty { m.note = "Paste a link first."; return }
                     if m.load(link: pasted) >= 0 { m.changed(); pasted = "" }
