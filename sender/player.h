@@ -14,4 +14,9 @@ static inline void player_unplayable(const char *why) { (void)why; }
 static inline uint32_t player_read(uint8_t *out, uint32_t frames) { (void)out; (void)frames; return 0; }
 static inline void player_json(char *out, size_t cap) { if (cap) { out[0] = 0; if (cap > 4) { out[0] = 'n'; out[1] = 'u'; out[2] = 'l'; out[3] = 'l'; out[4] = 0; } } }
 static inline bool player_take_started(void) { return false; }
+static inline void player_songs_begin(eta_phys phys, uint32_t rate) { (void)phys; (void)rate; }   /* no files, so none are stored ahead */
+static inline void player_songs_heard(uint64_t frame, bool unsure) { (void)frame; (void)unsure; }
+static inline bool player_songs_stop(void) { return true; }
+static inline bool player_songs_jump(void) { return true; }
+static inline void player_songs_over(uint64_t frame) { (void)frame; }
 #endif
