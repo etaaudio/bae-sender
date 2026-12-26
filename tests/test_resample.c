@@ -1,10 +1,11 @@
 /* The resampler (sender/resample.c): at each ratio a tone keeps its level and frequency, and its
- * image above the source's Nyquist is gone. SPDX-License-Identifier: MPL-2.0 */
-#include "resample.h"
+ * image above the source's Nyquist is gone; and the sums in vectors are within rounding of the plain ones. SPDX-License-Identifier: MPL-2.0 */
+#include "plain.h"
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 static double level(const float *x, int n, double f, double fs)
@@ -35,8 +36,46 @@ static void check(uint32_t in, uint32_t out, double tone, int kind, double image
     free(x); free(y);
 }
 
-int main(void)
+/* bae_rs_run against the loop before vectors, noise at full scale, every filter. Both round; next to the same sums in double,
+ * the vectors must be no further off than the plain loop was, and the two may differ by no more than both errors together.
+ * `shipped`: built with the flags that ship; the sanitizers' build doesn't use vectors, so there the two are equal. And
+ * not-a-number still comes through as one (the effects look for it). */
+static double rms(double sum, uint32_t n) { return 10 * log10(sum / n + 1e-30); }
+static void within_rounding(int shipped)
 {
+    static const struct { const char *name; uint32_t in, out; int kind; } f[] = {
+        { "linear", 44100, 192000, BAE_RS_LINEAR }, { "linear", 48000, 768000, BAE_RS_LINEAR }, { "long", 48000, 768000, BAE_RS_LONG },
+        { "minimum", 48000, 768000, BAE_RS_MINIMUM }, { "dsd step", 384000, 3072000, BAE_RS_DSD_STEP }, { "sinc", 48000, 96000, BAE_RS_SINC },
+        { "sinc", 44100, 48000, BAE_RS_SINC }, { "sinc rest", 96000, 768000, BAE_RS_SINC_REST }, { "down", 768000, 48000, BAE_RS_DOWN },
+        { "down", 705600, 352800, BAE_RS_DOWN } };
+    enum { N = 6000 };
+    static float x[2 * N], y[2 * (16 * N + 8)], z[2 * (16 * N + 8)];
+    static double e[2 * (16 * N + 8)];
+    for (int i = 0; i < 2 * N; i++) x[i] = (float)(rand() / (double)RAND_MAX * 2 - 1);
+    for (unsigned k = 0; k < sizeof f / sizeof *f; k++) {
+        bae_rs a = { 0 }, b = { 0 }, c = { 0 };
+        assert(!bae_rs_init(&a, f[k].in, f[k].out, f[k].kind) && !bae_rs_init(&b, f[k].in, f[k].out, f[k].kind) && !bae_rs_init(&c, f[k].in, f[k].out, f[k].kind));
+        uint32_t n = bae_rs_run(&a, x, N, y);
+        assert(n == plain_rs_run(&b, x, N, z) && n == exact_rs_run(&c, x, N, e) && a.pos == b.pos && a.acc == b.acc);
+        double now = 0, was = 0, apart = 0;
+        for (uint32_t i = 0; i < 2 * n; i++) {
+            now += (y[i] - e[i]) * (y[i] - e[i]); was += (z[i] - e[i]) * (z[i] - e[i]); apart += ((double)y[i] - z[i]) * ((double)y[i] - z[i]);
+        }
+        printf("%-9s %u -> %u: rounding %.0f dBFS, in the plain loop %.0f; %.0f apart\n", f[k].name, f[k].in, f[k].out, rms(now, 2 * n), rms(was, 2 * n), rms(apart, 2 * n));
+        assert(now <= was && sqrt(apart) <= sqrt(now) + sqrt(was) + 1e-12);
+        assert(!shipped || now < was);   /* equal: the vectors, and the speed, are gone */
+        float bad[2] = { NAN, 0 };
+        n = bae_rs_run(&a, bad, 1, y);
+        if (n) assert(isnan(y[0]) && !isnan(y[1]));
+        bae_rs_free(&a); bae_rs_free(&b); bae_rs_free(&c);
+    }
+}
+
+int main(int argc, char **argv)
+{
+    (void)argv;
+    within_rounding(argc > 1);
+    if (argc > 1) return 0;   /* `test_resample shipped`: only that */
     check(48000, 192000, 1000, BAE_RS_LINEAR, -85);
     check(44100, 192000, 1000, BAE_RS_LINEAR, -85);    /* 640/147 */
     check(44100, 48000, 1000, BAE_RS_LINEAR, -85);

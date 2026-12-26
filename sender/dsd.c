@@ -1,4 +1,4 @@
-/* PCM to DSD: a delta-sigma modulator, one channel. SPDX-License-Identifier: MPL-2.0
+/* PCM to DSD: a delta-sigma modulator. SPDX-License-Identifier: MPL-2.0
  *
  * Error-feedback form: v = u + F(e), y = sign(v), e = y - v, F = NTF - 1, so Y = U + NTF * E.
  * NTF = N(z^-1) / D(z^-1): the quantisation noise is pushed out of the audio band, up toward the
@@ -8,6 +8,7 @@
  *   D: a digital Butterworth high-pass's poles, its corner found by bisection so the NTF's largest
  *      gain (out of band) is 1.5: the usual limit for a 1-bit loop to stay stable. */
 #include "dsd.h"
+#include <arm_neon.h>
 #include <complex.h>
 #include <math.h>
 #include <string.h>
@@ -84,4 +85,46 @@ void bae_sdm_init(bae_sdm *m, int kind, double bitrate)
     design(order, n, lo, m->a);
     m->order = order;
     for (int j = 1; j <= order; j++) m->b[j] = n[j] - m->a[j];
+}
+
+/* bae_sdm_bit for left and right at once, a lane each. The same operations in the same order (no `fp reassociate` here), so
+ * the same bits. The state stays in registers, and `n` is a constant where this is called, so the loops unroll. */
+static inline __attribute__((always_inline)) void run2(bae_sdm s[2], const int n, const float *in, uint32_t frames, uint32_t k, float prev[2], uint8_t *left, uint8_t *right)
+{
+    float64x2_t a[BAE_SDM_MAX + 1], b[BAE_SDM_MAX + 1], z[BAE_SDM_MAX + 2];
+    for (int i = 1; i <= n; i++) {
+        a[i] = (float64x2_t){ s[0].a[i], s[1].a[i] };
+        b[i] = (float64x2_t){ s[0].b[i], s[1].b[i] };
+        z[i] = (float64x2_t){ s[0].z[i], s[1].z[i] };
+    }
+    const float64x2_t one = vdupq_n_f64(1), eight = vdupq_n_f64(8);
+    const float32x2_t top = vdup_n_f32(1), per = vdup_n_f32((float)k);
+    float32x2_t p = vld1_f32(prev);
+    uint64x2_t resets = vdupq_n_u64(0);
+    for (uint32_t f = 0; f < frames; f++) {
+        float32x2_t x = vld1_f32(in + 2 * f);
+        x = vbsl_f32(vcgt_f32(x, top), top, vbsl_f32(vclt_f32(x, -top), -top, x));
+        for (uint32_t j = 0; j < k; j++) {
+            float64x2_t u = 0.5 * vcvt_f64_f32(p + (x - p) * (float)(j + 1) / per);
+            float64x2_t g = z[1], v = u + g;
+            uint64x2_t pos = vcgeq_f64(v, vdupq_n_f64(0)), wild = vcgtq_f64(vabsq_f64(v), eight);
+            float64x2_t e = vbslq_f64(pos, one, -one) - v;
+            for (int i = 1; i < n; i++) z[i] = b[i] * e - a[i] * g + z[i + 1];
+            z[n] = b[n] * e - a[n] * g;
+            for (int i = 1; i <= n; i++) z[i] = vreinterpretq_f64_u64(vbicq_u64(vreinterpretq_u64_f64(z[i]), wild));   /* unstable: to 0 */
+            resets -= wild;
+            *left++ = vgetq_lane_u64(pos, 0) & 1;
+            *right++ = vgetq_lane_u64(pos, 1) & 1;
+        }
+        p = x;
+    }
+    vst1_f32(prev, p);
+    for (int i = 1; i <= n; i++) { s[0].z[i] = z[i][0]; s[1].z[i] = z[i][1]; }
+    s[0].resets += resets[0]; s[1].resets += resets[1];
+}
+
+void bae_sdm_run2(bae_sdm s[2], const float *in, uint32_t frames, uint32_t k, float prev[2], uint8_t *left, uint8_t *right)
+{
+    if (s[0].order == 7) run2(s, 7, in, frames, k, prev, left, right);
+    else run2(s, 5, in, frames, k, prev, left, right);
 }
