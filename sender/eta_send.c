@@ -14,6 +14,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "player.h"   /* BAE has no file player: these stand in for ETA's */
+volatile bool eta_dec_queue = true;   /* nor its decoder (eta_decode.c), which holds the Album Queue setting: at its default, never used */
 
 #define ETA_SEND_HOST 1
 #define HOST "the Mac"

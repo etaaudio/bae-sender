@@ -281,6 +281,7 @@ final class AudioEngine: ObservableObject {
         if case .paused(.noService) = state { status = ["ok": false, "error": "BAE's background service isn't running"] } else {
             status = sender
             status["ahead"] = nil   // BAE has no file player: nil hides the panel's Stored mode
+            status["album_queue"] = nil   // and its Album Queue switch
             if outDSD > 0 { status["player"] = ["dsd_rate": outDSD * 44_100] }   // the card says DSD256, not the rate of its packets
         }
         // the sender gives the paired receiver by address; the panel and `group` go by DEVICE_ID, which "group" has
