@@ -37,7 +37,7 @@ int main(void)
     assert(is_hex32("0123456789abcdef0123456789ABCDEF") && !is_hex32("0123456789abcdef0123456789ABCDE") && !is_hex32("0123456789abcdef0123456789ABCDEg") && !is_hex32(NULL));
     /* the settings ETA Player's panel sends: only what ETA takes reaches the sender, once each */
     assert(sender_setting("cycle", "100") && sender_setting("cycle", "") && sender_setting("cycle", "-250") && sender_setting("cycle", "250x") && sender_setting("cycle", "4294967546"));
-    assert(sender_setting("rx_buffer", "0.1") && sender_setting("rx_buffer", "501") && sender_setting("rx_buffer", "10.5") && sender_setting("rx_buffer", "x") && sender_setting("dsd", "pcm"));
+    assert(sender_setting("rx_buffer", "0.1") && sender_setting("rx_buffer", "501") && sender_setting("rx_buffer", "10.5") && sender_setting("rx_buffer", "x") && sender_setting("dsd", "dsd"));
     assert(status_take_cycle() == 0 && status_take_rx_buffer() == 0 && status_take_dsd() == -1);
     assert(!sender_setting("cycle", "125") && status_take_cycle() == 125 && status_take_cycle() == 0);
     assert(!sender_setting("rx_buffer", "0.35") && status_take_rx_buffer() == 350);
@@ -46,6 +46,7 @@ int main(void)
     assert(!sender_setting("rx_usb", "0.5") && status_take_rx_block() == 500 && status_take_rx_block() == -1);
     assert(!sender_setting("rx_usb", "auto") && status_take_rx_block() == 0);
     assert(!sender_setting("dsd", "dop") && status_take_dsd() == 2 && status_take_dsd() == -1);
+    assert(!sender_setting("dsd", "pcm") && status_take_dsd() == 3);
     assert(sender_setting("autoswitch", "maybe") && sender_setting("autoswitch", "") && status_take_autoswitch() == -1);
     assert(!sender_setting("autoswitch", "off") && status_take_autoswitch() == 0 && !sender_setting("autoswitch", "on") && status_take_autoswitch() == 1 && status_take_autoswitch() == -1);
     assert(!sender_setting("dsd", "auto") && status_take_dsd() == 0);

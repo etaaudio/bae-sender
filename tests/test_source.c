@@ -138,11 +138,15 @@ int main(void)
     for (int i = 0; i < 480 * 4 * 2; i++) { double v = fabs((double)(int32_t)eta_get32(o4 + 4 * i) / 2147483648.0); if (v > peak) peak = v; }
     assert(peak > 0.49 && peak < 0.51);
 
-    /* DSD: this DAC lists no native DSD and PCM to 192 kHz, so DSD256 and DSD128 can't go as DoP
+    /* DSD: this DAC lists no native DSD and PCM to 192 kHz. Automatic never sends DoP: the DAC's highest PCM.
+     * With DoP chosen, DSD256 and DSD128 can't go as DoP
      * (705.6, 352.8 kHz): DSD64 as DoP at 176.4 kHz, from a 44.1 kHz source */
     atomic_store(&shm->rate, 44100);
     bae_src_set_target(256);
     drv_format d = next_format();
+    assert(d.rate == 192000 && d.phys == ETA_PHYS_F32);
+    dsd_choice = 2;
+    d = next_format();
     assert(d.rate == 176400 && d.phys == ETA_PHYS_S24_4);
     wire = 176400;
     static uint8_t dop[64 * 8];
@@ -151,11 +155,12 @@ int main(void)
         uint8_t mk = dop[8 * i + 3], mk2 = dop[8 * i + 7];
         assert(mk == (i % 2 ? 0xFA : 0x05) && mk2 == mk && dop[8 * i] == 0);
     }
-    /* with native DSD256 listed, DSD256 goes native at its word rate */
+    dsd_choice = 0;
+    /* with native DSD256 listed, Automatic sends DSD256 native at its word rate */
     caps[ncaps++] = (eta_cap_entry){ ETA_FMT_DSD_U32_BE, 352800 };
     d = next_format();
     assert(d.rate == 352800 && d.phys == ETA_PHYS_DSD32);
-    /* the DSD setting: DoP only leaves native DSD256 alone (DSD64 as DoP again); native only never sends DoP */
+    /* the DSD setting: DoP only leaves native DSD256 alone (DSD64 as DoP again); native never sends DoP; PCM sends no DSD */
     dsd_choice = 2;
     d = next_format();
     assert(d.rate == 176400 && d.phys == ETA_PHYS_S24_4);
@@ -165,6 +170,9 @@ int main(void)
     ncaps--;
     assert(next_format().phys == ETA_PHYS_F32);
     ncaps++;
+    dsd_choice = 3;
+    d = next_format();
+    assert(d.rate == 192000 && d.phys == ETA_PHYS_F32);
     dsd_choice = 0;
     next_format();
     wire = 352800;

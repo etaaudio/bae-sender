@@ -8,7 +8,7 @@
  *         there, then a short sinc stage to 64x (2.8 or 3.1 MHz), straight lines the rest of the
  *         way to the DSD bit rate, and a noise-shaping modulator (dsd.c, 5th or 7th order) to 1 bit,
  *         left and right side by side; sent as native DSD if the receiver lists it,
- *         else as DoP inside PCM.
+ *         or as DoP inside PCM if that's chosen; else the DAC gets PCM.
  * The first upsampling filter is the listener's choice: linear phase, long linear phase, minimum
  * phase or Sinc (resample.c). The processing rate can run the whole Tone chain higher still (2x to 16x
  * the source, up to 1.536 MHz): upsample to it, the effects there, then filter down (BAE_RS_DOWN) to
@@ -39,7 +39,7 @@
 #define WORDS  256    /* DSD/DoP frames packed per pass */
 
 uint32_t eta_send_rate(void);
-int eta_send_dsd(void);   /* 0 auto (native if the DAC takes it, else DoP), 1 native only, 2 DoP only */
+int eta_send_dsd(void);   /* 0 auto (native if the DAC takes it, else PCM), 1 native, 2 DoP, 3 PCM */
 uint32_t eta_send_caps(eta_cap_entry *out, uint32_t max);
 
 enum { PCM, NATIVE, DOP };
@@ -124,12 +124,13 @@ static bool pcm_ok(const eta_cap_entry *c, uint32_t n, eta_phys p, uint32_t rate
 }
 
 /* How the DAC takes DSD at `bitrate`: NATIVE (DSD_U32 at bitrate / 32), DOP (24-bit PCM at
- * bitrate / 16), or PCM (not at all, or not the way chosen). */
+ * bitrate / 16), or PCM (not at all, or not the way chosen).
+ * DoP only when chosen: no DAC says whether it knows DoP, and one that doesn't plays faint noise. */
 static uint32_t dsd_way(const eta_cap_entry *c, uint32_t n, uint32_t bitrate)
 {
     int d = eta_send_dsd();
-    if (d != 2 && (listed(c, n, ETA_FMT_DSD_U32_BE, bitrate / 32) || listed(c, n, ETA_FMT_DSD_U32_LE, bitrate / 32))) return NATIVE;
-    if (d != 1 && pcm_ok(c, n, ETA_PHYS_S24_4, bitrate / 16)) return DOP;
+    if ((d == 0 || d == 1) && (listed(c, n, ETA_FMT_DSD_U32_BE, bitrate / 32) || listed(c, n, ETA_FMT_DSD_U32_LE, bitrate / 32))) return NATIVE;
+    if (d == 2 && pcm_ok(c, n, ETA_PHYS_S24_4, bitrate / 16)) return DOP;
     return PCM;
 }
 

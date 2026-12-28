@@ -26,7 +26,7 @@ void bae_sender_set_rx_buffer(uint32_t us);   /* asks the receiver; what it can'
 void bae_sender_set_rx_block(uint32_t us);    /* the receiver's USB cycle, 0 = automatic; what it can't do shows as last_error */
 void bae_sender_set_cycle(uint32_t us);       /* the send cycle (SPEC 1.6), checked by the caller; eta_send.c saves it */
 void bae_sender_autoswitch(bool on);          /* play to another receiver when ours is gone (SPEC 11.5); eta_send.c saves it */
-void bae_sender_set_dsd(int how);             /* how DSD goes out: 0 auto, 1 native only, 2 DoP; eta_send.c saves it */
+void bae_sender_set_dsd(int how);             /* how DSD goes out: 0 auto, 1 native, 2 DoP, 3 PCM; eta_send.c saves it */
 
 /* The BAE device, as the sender's source (source_bae.c): the driver's memory and the effects. */
 #include "bae_shm.h"
