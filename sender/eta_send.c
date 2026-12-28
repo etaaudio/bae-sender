@@ -140,7 +140,7 @@ static int host_recv(net_tx *n, uint8_t *buf, size_t cap, net_addr *src)
  * receiver's DAC takes a rate (false until its CAPS arrive). */
 uint32_t eta_send_rate(void) { return cfg.rate; }
 bool eta_send_rate_ok(uint32_t rate) { return s.caps.n && eta_choose_wire(ETA_PHYS_F32, rate, &s.caps) != 0; }
-/* `dsd` (0 auto, 1 native, 2 DoP), for BAE's DSD output. */
+/* `dsd` (0 auto, 1 native, 2 DoP, 3 PCM), for BAE's DSD output. */
 int eta_send_dsd(void) { return cfg.dsd; }
 /* the receiver's whole format list (its last CAPS), for BAE's DSD and DoP choices. */
 uint32_t eta_send_caps(eta_cap_entry *out, uint32_t max)

@@ -332,7 +332,7 @@ static bool is_hex32(const char *v)
     return true;
 }
 
-/* `cycle <us>`, `rx_buffer <ms>`, `rx_usb <ms|auto>`, `autoswitch on|off` and `dsd auto|native|dop`: asked of the sender, or why not. */
+/* `cycle <us>`, `rx_buffer <ms>`, `rx_usb <ms|auto>`, `autoswitch on|off` and `dsd auto|native|dop|pcm`: asked of the sender, or why not. */
 static const char *sender_setting(const char *t, const char *v)
 {
     if (!strcmp(t, "cycle")) {
@@ -352,8 +352,8 @@ static const char *sender_setting(const char *t, const char *v)
         if (strcmp(v, "on") && strcmp(v, "off")) return "autoswitch: on or off";
         bae_sender_autoswitch(!strcmp(v, "on"));
     } else {
-        int how = !strcmp(v, "auto") ? 0 : !strcmp(v, "native") ? 1 : !strcmp(v, "dop") ? 2 : -1;
-        if (how < 0) return "dsd: auto, native or dop";
+        int how = !strcmp(v, "auto") ? 0 : !strcmp(v, "native") ? 1 : !strcmp(v, "dop") ? 2 : !strcmp(v, "pcm") ? 3 : -1;
+        if (how < 0) return "dsd: auto, native, dop or pcm";
         bae_sender_set_dsd(how);
     }
     return NULL;
