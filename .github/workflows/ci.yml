@@ -8,12 +8,9 @@ on:
   pull_request:
     paths-ignore: ['**.md', 'docs/**']
   workflow_dispatch:
-    inputs:
-      mac: { type: boolean, description: "Also the Mac tests, on GitHub's Mac" }
   workflow_call:   # update-parts.yml tests a newer eta-sender with it
     inputs:
       ref: { type: string }
-      mac: { type: boolean }
 
 permissions:
   contents: read
@@ -35,25 +32,30 @@ jobs:
       - run: shellcheck -s sh installer/*.sh installer/scripts/postinstall packaging/macos-dmg.sh tests/*.sh   # as in tests/mac.sh
 
   macos:
+    # Our own Mac (self-hosted): never a pull request from someone else's copy, whose code would run on it.
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     name: macOS (arm64)
-    if: inputs.mac || github.event.pull_request.head.repo.fork   # else on our own Mac (ETA's packaging/mac-updates.sh)
     permissions: { contents: read, statuses: write }
-    runs-on: macos-15   # Apple silicon: BAE is arm64 only, and its tests run what they build
+    runs-on: [self-hosted, macOS, ARM64, eta-mac]
     steps:
       - uses: actions/checkout@v5
         with:
           submodules: recursive   # eta-sender, and eta-protocol in it
           ref: ${{ inputs.ref }}
-      - name: Rust target, clippy and shellcheck
-        run: rustup target add aarch64-apple-darwin && rustup component add clippy && brew install shellcheck
+      # No install test here (tests/install_test.sh): it needs sudo, and this is the owner's own Mac.
       - name: Build, unit tests, lint, .dmg and .pkg
-        run: sh tests/mac.sh
-      - name: Install the .pkg, check it runs, uninstall
-        run: sudo CI=1 sh tests/install_test.sh dist/eta-bae-*.pkg
+        run: |
+          cargo clippy --version >/dev/null 2>&1 || rustup component add clippy
+          command -v shellcheck >/dev/null || brew install shellcheck
+          mkdir -p "$HOME/Library/Caches/eta-mac-updates"   # one Mac test at a time, with packaging/mac-updates.sh's lock: a busy Mac fails the timing tests
+          lockf -k "$HOME/Library/Caches/eta-mac-updates/lock" nice -n 15 sh tests/mac.sh
       - name: Record it on the commit
-        if: (success() || failure()) && !github.event.pull_request.head.repo.fork
-        env: { GH_TOKEN: '${{ github.token }}', STATE: "${{ job.status == 'success' && 'success' || 'failure' }}" }
-        run: gh api "repos/$GITHUB_REPOSITORY/statuses/$(git rev-parse HEAD)" -f context=Mac -f state=$STATE -f description="tests/mac.sh on GitHub's Mac" --silent
+        if: success() || failure()
+        env:   # a pull request's own commit (HEAD is GitHub's merge of it), as packaging/mac-updates.sh looks there
+          GH_TOKEN: ${{ github.token }}
+          STATE: ${{ job.status == 'success' && 'success' || 'failure' }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+        run: gh api "repos/$GITHUB_REPOSITORY/statuses/${SHA:-$(git rev-parse HEAD)}" -f context=Mac -f state="$STATE" -f description="tests/mac.sh on our own Mac (CI)" --silent
       - uses: actions/upload-artifact@v4
         with:
           name: eta-bae-macOS

@@ -28,7 +28,7 @@ jobs:
   test:
     needs: look
     if: needs.look.outputs.sha
-    permissions: { contents: read, statuses: write }   # ci.yml's Mac job asks for it, though it doesn't run here
+    permissions: { contents: read, statuses: write }   # ci.yml's Mac job (our own Mac) records its result on the commit
     uses: ./.github/workflows/ci.yml
     with:
       ref: ${{ needs.look.outputs.sha }}
@@ -41,6 +41,7 @@ jobs:
       branch: ${{ vars.UPDATE_BRANCH || 'main' }}
       sha: ${{ needs.look.outputs.sha }}
       test: ${{ needs.test.result }}
+      wait-for-mac: false   # ci.yml ran the Mac tests already, on our own Mac, as part of test
 
   wake:   # a push by github.token starts no workflow, so the projects that link this one are woken here
     needs: land
