@@ -2,6 +2,9 @@
 <h1 align="center">BAE Sender</h1>
 <p align="center">Tone controls for everything your Mac plays to ETA.</p>
 
+> [!IMPORTANT]
+> **End of life.** BAE Sender is no longer developed. The last stable version is [v2.1.0](https://github.com/etaaudio/bae-sender/releases/tag/v2.1.0), and it stays available to download. The old 0.x draft releases are not supported. For BAE now, see [BAE](https://github.com/etaaudio/bae), the browser extension. The audio library lives in [etaaudio/bae-core](https://github.com/etaaudio/bae-core).
+
 <p align="center"><b><a href="https://github.com/etaaudio/bae-sender/releases/latest">Download BAE for Mac</a></b></p>
 
 ![BAE Player with a bass lift and a 300B tube on, playing to a receiver called Living Room](docs/images/bae-player.png)
